@@ -135,6 +135,24 @@ Dua aturan tambahan yang terverifikasi dari 85 blob (re-encode byte-identik):
 Blob per glyph independen: satu glyph = satu stream, dirujuk `glyphs[].commandsBlob`.
 
 
+## Teks dari font sungguhan (v19)
+
+`tools/ttf.mjs` membaca TTF langsung (head/hhea/maxp/hmtx/cmap format 4/loca/glyf) dan mengubah
+kontur TrueType menjadi blob Figma. `tools/make-text-font.mjs` menyusun scene dengan teks
+"Hello Figma" 40px dari `C:\Windows\Fonts\segoeui.ttf`.
+
+Hasil di Figma: teks terbaca jelas, kurva halus (tidak patah), spasi antar huruf normal.
+
+Artinya rantai lengkap sudah terbukti: **font file → outline → blob → clipboard → Figma**, tanpa
+font perlu ter-install dengan nama tertentu dan tanpa data dari dump Figma (selain schema).
+
+Catatan implementasi:
+- Kurva TrueType (quadratic) dipetakan langsung ke opcode `0x03`; CFF/cubic (OpenType `.otf`)
+  belum ditangani.
+- Glyph komposit (`numberOfContours < 0`, mis. huruf beraksen) belum ditangani.
+- `advance` per glyph diambil dari `hmtx`; kerning (`GPOS`/`kern`) belum diterapkan.
+- Koordinat dinormalisasi dengan `unitsPerEm`, jadi ukuran font bebas.
+
 ## Tool yang dibuat
 
 - `tools/clipboard-dump.ps1` / `clipboard-watch.ps1` — dump semua format clipboard
