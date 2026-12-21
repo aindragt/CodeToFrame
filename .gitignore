@@ -1,0 +1,17 @@
+# Rust
+/target
+**/*.rs.bk
+
+# Node (spike tooling only)
+node_modules/
+npm-debug.log*
+
+# Generated clipboard payloads and dumps
+spikes/clipboard-dump/out/*/
+spikes/clipboard-dump/*.html
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
