@@ -1,0 +1,313 @@
+//! WebAssembly entry point.
+//!
+//! The extension cannot run native code, so the same engine is compiled to
+//! `wasm32-unknown-unknown` and called from a content script. The ABI is plain
+//! C-style: no `wasm-bindgen`, no glue generator, no extra build tooling.
+//!
+//! Calling convention:
+//!
+//! ```text
+//! ptr  = cf_alloc(len)          // caller writes `len` bytes at `ptr`
+//! out  = cf_build_paste(ptr,len)
+//! n    = cf_result_len(out)     // u32 little endian at `out`
+//! html = out[4 .. 4+n]          // UTF-8
+//! cf_free(out, 4+n)
+//! ```
+//!
+//! A non-zero status byte at `out[4]` means the call failed and the rest of the
+//! buffer is a human readable error instead of HTML.
+
+use std::alloc::{alloc, dealloc, Layout};
+
+use crate::scene::text::TextSpec;
+use crate::{Element, Frame, Rect, Rgba, Scene, Templates};
+
+/// Build a Figma clipboard document from a scene description in JSON.
+///
+/// The returned buffer carries a 4-byte little-endian length, a 1-byte status
+/// (`0` ok, `1` error) and then either the HTML or an error message.
+///
+/// # Safety
+/// `ptr` must point at `len` initialised bytes previously returned by
+/// [`cf_alloc`], and the caller must not use it afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn cf_build_paste(ptr: *const u8, len: usize) -> *mut u8 {
+    let input = std::slice::from_raw_parts(ptr, len);
+    match std::str::from_utf8(input) {
+        Ok(text) => match std::panic::catch_unwind(|| build_from_json(text)) {
+            Ok(Ok(html)) => pack(0, html.as_bytes()),
+            Ok(Err(e)) => pack(1, e.to_string().as_bytes()),
+            // A panic in wasm becomes a trap and loses its message. Surface what
+            // we can, because a bare `unreachable` in the console tells nobody
+            // anything useful.
+            Err(_) => pack(
+                1,
+                format!(
+                    "internal error: build panicked on a {} byte scene; {}",
+                    len,
+                    last_panic()
+                )
+                .as_bytes(),
+            ),
+        },
+        Err(e) => pack(1, format!("input is not valid UTF-8: {e}").as_bytes()),
+    }
+}
+
+/// Record the last panic message so it can be returned instead of swallowed.
+fn last_panic() -> String {
+    PANIC_LAST
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_else(|| "no panic message recorded".into())
+}
+
+static PANIC_LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Fixed-size slot the panic hook writes into, readable from JS **after** a trap.
+///
+/// A wasm build uses `panic = "abort"`, so `catch_unwind` cannot help and the
+/// usual hook output goes nowhere. Writing the message into linear memory means a
+/// caller can still read it once the trap has unwound: read the pointer from
+/// [`cf_panic_slot`] *before* the call, then read the bytes afterwards.
+static mut PANIC_SLOT: [u8; 512] = [0; 512];
+static mut PANIC_SLOT_LEN: usize = 0;
+
+/// Address of the panic slot. Call before `cf_build_paste`.
+#[no_mangle]
+pub extern "C" fn cf_panic_slot() -> *const u8 {
+    std::ptr::addr_of!(PANIC_SLOT) as *const u8
+}
+
+/// Address of the length word for the panic slot. Call before `cf_build_paste`.
+#[no_mangle]
+pub extern "C" fn cf_panic_slot_len() -> *const usize {
+    std::ptr::addr_of!(PANIC_SLOT_LEN)
+}
+
+fn write_panic_slot(message: &str) {
+    let bytes = message.as_bytes();
+    let n = bytes.len().min(511);
+    // SAFETY: single-threaded wasm with no reentrancy; the slot lives for the
+    // whole program and nothing else writes these statics.
+    unsafe {
+        let base = std::ptr::addr_of_mut!(PANIC_SLOT) as *mut u8;
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), base, n);
+        *base.add(n) = 0;
+        PANIC_SLOT_LEN = n;
+    }
+}
+
+/// Install a panic hook that records messages for [`last_panic`] and the slot.
+///
+/// Call once before the first build. Safe to call more than once.
+#[no_mangle]
+pub extern "C" fn cf_init() {
+    use std::sync::Once;
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        std::panic::set_hook(Box::new(|info| {
+            let message = info.to_string();
+            write_panic_slot(&message);
+            if let Ok(mut slot) = PANIC_LAST.lock() {
+                *slot = Some(message);
+            }
+        }));
+    });
+}
+
+/// Allocate `len` bytes for the caller to write into.
+///
+/// The returned block must be released with [`cf_free`] using the same `len`.
+#[no_mangle]
+pub extern "C" fn cf_alloc(len: usize) -> *mut u8 {
+    if len == 0 {
+        return std::ptr::null_mut();
+    }
+    // Alignment 1 is enough for byte buffers, and using it for every allocation
+    // keeps cf_alloc/cf_free symmetric: `dealloc` must be given the same layout
+    // the block was allocated with, so the align has to match on both sides.
+    match Layout::from_size_align(len, 1) {
+        Ok(layout) => unsafe { alloc(layout) },
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// # Safety
+/// `ptr` must come from [`cf_alloc`] with the same `len`.
+#[no_mangle]
+pub unsafe extern "C" fn cf_free(ptr: *mut u8, len: usize) {
+    if ptr.is_null() || len == 0 {
+        return;
+    }
+    if let Ok(layout) = Layout::from_size_align(len, 1) {
+        dealloc(ptr, layout);
+    }
+}
+
+/// Length of a result buffer, read from its first 4 bytes.
+///
+/// # Safety
+/// `ptr` must come from `cf_build_paste`.
+#[no_mangle]
+pub unsafe extern "C" fn cf_result_len(ptr: *const u8) -> usize {
+    if ptr.is_null() {
+        return 0;
+    }
+    let bytes = std::slice::from_raw_parts(ptr, 4);
+    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize
+}
+
+/// Result buffer layout:
+///   bytes 0..4  little-endian u32 length of `data`
+///   byte  4     status (0 ok, 1 error)
+///   bytes 5..   `data`
+///
+/// The length counts `data` only, so the total allocation is `5 + data.len()`.
+fn pack(status: u8, data: &[u8]) -> *mut u8 {
+    let total = 5 + data.len();
+    let out = cf_alloc(total);
+    if out.is_null() {
+        return out;
+    }
+    let len = data.len() as u32;
+    unsafe {
+        std::ptr::copy_nonoverlapping(len.to_le_bytes().as_ptr(), out, 4);
+        *out.add(4) = status;
+        std::ptr::copy_nonoverlapping(data.as_ptr(), out.add(5), data.len());
+    }
+    out
+}
+
+/// Scene JSON -> clipboard HTML.
+///
+/// The schema is intentionally small and boring, because the extension authors
+/// it and nothing else consumes it:
+///
+/// ```json
+/// {
+///   "name": "Page",
+///   "elements": [
+///     { "frame": { "name": "Card", "width": 480, "height": 260,
+///                  "x": 0, "y": 0, "fill": "#ffffff",
+///                  "children": [ ... ] } },
+///     { "rect": { "name": "Banner", "width": 400, "height": 120,
+///                 "x": 40, "y": 40, "fill": "#1e6f50", "radius": 16 } },
+///     { "text": { "characters": "Hello", "x": 40, "y": 24, "size": 32,
+///                 "fill": "#000000" } }
+///   ]
+/// }
+/// ```
+///
+/// Frames nest through `children`; `rect` and `text` are leaves.
+fn build_from_json(text: &str) -> crate::Result<String> {
+    let root: serde_json::Value = serde_json::from_str(text)
+        .map_err(|e| crate::Error(format!("scene JSON: {e}")))?;
+
+    let name = root
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("CodeToFrame")
+        .to_string();
+
+    let elements = root
+        .get("elements")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| crate::Error("scene JSON needs an `elements` array".into()))?;
+
+    let mut built = Vec::with_capacity(elements.len());
+    for el in elements {
+        built.push(element_from_json(el)?);
+    }
+
+    let scene = Scene {
+        name,
+        elements: built,
+    };
+    let templates = Templates::bundled()?;
+    let out = crate::build_paste(&scene, &templates)?;
+    Ok(out.html)
+}
+
+fn element_from_json(v: &serde_json::Value) -> crate::Result<Element> {
+    if let Some(frame) = v.get("frame") {
+        let children = frame
+            .get("children")
+            .and_then(|c| c.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .map(element_from_json)
+                    .collect::<crate::Result<Vec<_>>>()
+            })
+            .transpose()?
+            .unwrap_or_default();
+        return Ok(Element::Frame(Frame {
+            name: str_field(frame, "name", "Frame"),
+            size: (num_field(frame, "width", 100.0), num_field(frame, "height", 100.0)),
+            position: (num_field(frame, "x", 0.0), num_field(frame, "y", 0.0)),
+            fill: fill_field(frame)?,
+            children,
+        }));
+    }
+
+    if let Some(rect) = v.get("rect") {
+        return Ok(Element::Rect(Rect {
+            name: str_field(rect, "name", "Rect"),
+            size: (num_field(rect, "width", 100.0), num_field(rect, "height", 100.0)),
+            position: (num_field(rect, "x", 0.0), num_field(rect, "y", 0.0)),
+            fill: fill_field(rect)?,
+            radius: num_field(rect, "radius", 0.0),
+        }));
+    }
+
+    if let Some(text) = v.get("text") {
+        let characters = text
+            .get("characters")
+            .and_then(|c| c.as_str())
+            .ok_or_else(|| crate::Error("text element needs `characters`".into()))?;
+        // The font travels with the call so the extension does not have to know
+        // where the glyph outlines come from.
+        let font = match text.get("font").and_then(|f| f.as_str()) {
+            Some(b64) => crate::base64_decode(b64)
+                .map_err(|e| crate::Error(format!("text `font` is not base64: {e}")))?,
+            None => bundled_font()?.to_vec(),
+        };
+        return Ok(Element::Text(
+            TextSpec::new(characters.to_string(), std::sync::Arc::new(font))
+                .at(num_field(text, "x", 0.0), num_field(text, "y", 0.0))
+                .size(num_field(text, "size", 16.0))
+                .color(color_field(text)?.unwrap_or(Rgba::BLACK)),
+        ));
+    }
+
+    Err(crate::Error(
+        "each element needs one of `frame`, `rect` or `text`".into(),
+    ))
+}
+
+fn bundled_font() -> crate::Result<&'static [u8]> {
+    Ok(include_bytes!("../assets/fonts/Inter-Variable.ttf"))
+}
+
+fn str_field(v: &serde_json::Value, key: &str, default: &str) -> String {
+    v.get(key)
+        .and_then(|s| s.as_str())
+        .unwrap_or(default)
+        .to_string()
+}
+
+fn num_field(v: &serde_json::Value, key: &str, default: f32) -> f32 {
+    v.get(key).and_then(|n| n.as_f64()).map(|n| n as f32).unwrap_or(default)
+}
+
+fn fill_field(v: &serde_json::Value) -> crate::Result<Option<Rgba>> {
+    color_field(v)
+}
+
+fn color_field(v: &serde_json::Value) -> crate::Result<Option<Rgba>> {
+    match v.get("fill").and_then(|f| f.as_str()) {
+        Some(s) => Ok(Some(Rgba::hex(s)?)),
+        None => Ok(None),
+    }
+}

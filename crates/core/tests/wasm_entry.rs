@@ -1,0 +1,65 @@
+// Exercise the exact wasm entry point natively, where a panic prints a real
+// message and location instead of a wasm `unreachable`.
+
+#![cfg(feature = "wasm")]
+
+fn build(json: &str) -> (u8, String) {
+    let input = json.as_bytes();
+    let out = unsafe { codeframe_core::wasm::cf_build_paste(input.as_ptr(), input.len()) };
+    assert!(!out.is_null(), "null result");
+    let len = unsafe { codeframe_core::wasm::cf_result_len(out) };
+    let status = unsafe { *out.add(4) };
+    let data = unsafe { std::slice::from_raw_parts(out.add(5), len) };
+    let text = String::from_utf8_lossy(data).to_string();
+    unsafe { codeframe_core::wasm::cf_free(out, 5 + len) };
+    (status, text)
+}
+
+/// Scene JSON with `children` spliced in. Colours are built separately so a
+/// `#` never appears inside a raw string.
+fn scene_with(children: &str) -> String {
+    let white = concat!("#", "ffffff");
+    let frame = format!(
+        r#"{{"name":"A","width":50,"height":50,"x":0,"y":0,"fill":"{white}","children":[{children}]}}"#
+    );
+    format!(r#"{{"name":"A","elements":[{{"frame":{frame}}}]}}"#)
+}
+
+fn text_child() -> String {
+    let black = concat!("#", "000000");
+    format!(
+        r#"{{"text":{{"characters":"Hi","x":0,"y":0,"size":16,"fill":"{black}"}}}}"#
+    )
+}
+
+#[test]
+fn frame_without_children() {
+    let (status, text) = build(&scene_with(""));
+    assert_eq!(status, 0, "build failed: {text}");
+    assert!(text.contains("<!--(figma)"));
+}
+
+#[test]
+fn frame_with_one_rect() {
+    let (status, text) = build(&scene_with(
+        r#"{"rect":{"name":"R","width":10,"height":10,"x":0,"y":0}}"#,
+    ));
+    assert_eq!(status, 0, "build failed: {text}");
+    assert!(text.contains("<!--(figma)"));
+}
+
+#[test]
+fn frame_with_two_rects() {
+    let (status, text) = build(&scene_with(
+        r#"{"rect":{"name":"R1","width":10,"height":10,"x":0,"y":0}},{"rect":{"name":"R2","width":10,"height":10,"x":0,"y":10}}"#,
+    ));
+    assert_eq!(status, 0, "build failed: {text}");
+    assert!(text.contains("<!--(figma)"));
+}
+
+#[test]
+fn frame_with_one_text() {
+    let (status, text) = build(&scene_with(&text_child()));
+    assert_eq!(status, 0, "build failed: {text}");
+    assert!(text.contains("<!--(figma)"));
+}
