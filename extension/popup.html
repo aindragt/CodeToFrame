@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>CodeToFrame</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --ink: #1b1b1f;
+        --muted: #61616b;
+        --line: #d9d9e0;
+        --accent: #1e6f50;
+        --bad: #b3261e;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --ink: #ececf1;
+          --muted: #9a9aa6;
+          --line: #35353d;
+          --accent: #4fb98a;
+          --bad: #ff6b5e;
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        width: 300px;
+        padding: 14px;
+        font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+        color: var(--ink);
+      }
+      h1 {
+        margin: 0 0 2px;
+        font-size: 14px;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+      }
+      p.hint {
+        margin: 0 0 12px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      button {
+        width: 100%;
+        padding: 9px 12px;
+        font: inherit;
+        font-weight: 550;
+        color: #fff;
+        background: var(--accent);
+        border: 0;
+        border-radius: 8px;
+        cursor: pointer;
+      }
+      button:disabled { opacity: 0.55; cursor: default; }
+      #status {
+        margin-top: 10px;
+        min-height: 18px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      #status.bad { color: var(--bad); }
+      ol.steps {
+        margin: 12px 0 0;
+        padding-left: 18px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      ol.steps li { margin-bottom: 3px; }
+      kbd {
+        font: inherit;
+        font-size: 11px;
+        padding: 1px 4px;
+        border: 1px solid var(--line);
+        border-radius: 4px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>CodeToFrame</h1>
+    <p class="hint">Halaman ini jadi layer Figma. Tanpa plugin, tanpa akun.</p>
+
+    <button id="capture">Capture this page</button>
+    <div id="status"></div>
+
+    <ol class="steps">
+      <li>Tekan <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> kapan saja.</li>
+      <li>Buka Figma, klik canvas.</li>
+      <li>Tekan <kbd>Ctrl</kbd>+<kbd>V</kbd>.</li>
+    </ol>
+
+    <script src="popup.js" type="module"></script>
+  </body>
+</html>

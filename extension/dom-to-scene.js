@@ -1,0 +1,365 @@
+// Ubah elemen DOM (dengan computed style) menjadi deskripsi scene untuk WASM.
+//
+// Dimuat sebagai classic script; lihat catatan di wasm.js.
+//
+// Prinsipnya: ambil apa yang benar-benar terlihat, dalam koordinat halaman, lalu
+// susun ulang sebagai kumpulan frame/rect/text. Yang tidak bisa direpresentasikan
+// dengan jujur dilewati, bukan ditebak.
+
+(() => {
+  const NS = (globalThis.CodeToFrame = globalThis.CodeToFrame ?? {});
+
+  const MAX_DEPTH = 24;
+  const MAX_NODES = 400;
+
+/** Nilai px dari computed style, atau 0 bila bukan angka. */
+function px(value) {
+  if (!value || value === "auto" || value === "normal") return 0;
+  const n = parseFloat(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/** "rgb(1, 2, 3)" / "rgba(1, 2, 3, 0.5)" / "#fff" -> { hex, alpha } */
+function parseColor(value) {
+  if (!value) return null;
+  const v = value.trim().toLowerCase();
+
+  if (v === "transparent") return null;
+
+  const rgb = /^rgba?\(([^)]+)\)$/.exec(v);
+  if (rgb) {
+    const parts = rgb[1].split(/[,\s/]+/).filter(Boolean);
+    const r = Number(parts[0]);
+    const g = Number(parts[1]);
+    const b = Number(parts[2]);
+    const a = parts.length > 3 ? Number(parts[3]) : 1;
+    if (![r, g, b, a].every(Number.isFinite)) return null;
+    if (a === 0) return null;
+    return { hex: toHex(r, g, b), alpha: a };
+  }
+
+  const h6 = /^#([0-9a-f]{6})$/.exec(v);
+  if (h6) return { hex: "#" + h6[1], alpha: 1 };
+
+  const h3 = /^#([0-9a-f]{3})$/.exec(v);
+  if (h3) {
+    const [r, g, b] = h3[1].split("");
+    return { hex: "#" + r + r + g + g + b + b, alpha: 1 };
+  }
+
+  return null;
+}
+
+function toHex(r, g, b) {
+  const clamp = (n) => Math.max(0, Math.min(255, Math.round(n)));
+  return (
+    "#" +
+    [clamp(r), clamp(g), clamp(b)]
+      .map((n) => n.toString(16).padStart(2, "0"))
+      .join("")
+  );
+}
+
+/** Elemen yang tidak menghasilkan apa pun di Figma. */
+const SKIP_TAGS = new Set([
+  "SCRIPT",
+  "STYLE",
+  "NOSCRIPT",
+  "LINK",
+  "META",
+  "HEAD",
+  "TITLE",
+  "TEMPLATE",
+  "BR",
+  "HR",
+]);
+
+/** Elemen yang isinya teks, bukan kotak. */
+const TEXT_TAGS = new Set([
+  "P",
+  "SPAN",
+  "A",
+  "B",
+  "I",
+  "EM",
+  "STRONG",
+  "SMALL",
+  "CODE",
+  "PRE",
+  "LABEL",
+  "BUTTON",
+  "LI",
+  "TD",
+  "TH",
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+  "FIGCAPTION",
+  "BLOCKQUOTE",
+  "SUMMARY",
+  "LEGEND",
+]);
+
+function isVisible(el, style) {
+  if (style.display === "none") return false;
+  if (style.visibility === "hidden" || style.visibility === "collapse") return false;
+  if (style.opacity !== "" && Number(style.opacity) === 0) return false;
+  // A 0-size box with no children carries nothing.
+  const rect = el.getBoundingClientRect();
+  if (rect.width <= 0 && rect.height <= 0 && el.children.length === 0) return false;
+  return true;
+}
+
+/** Text content that belongs directly to this element, not to its children. */
+function ownText(el) {
+  let out = "";
+  for (const node of el.childNodes) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      out += node.textContent;
+    }
+  }
+  return out.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Find where the text inside `el` actually starts, in page coordinates.
+ *
+ * Using the element box puts text at the padding edge, which slowly drifts away
+ * from what the browser shows. A Range measures the first line box instead.
+ */
+function textOrigin(el, win) {
+  const range = el.ownerDocument.createRange();
+  range.selectNodeContents(el);
+  const rects = range.getClientRects();
+  if (rects.length > 0) {
+    let first = rects[0];
+    for (const r of rects) {
+      if (r.width > 0 && r.height > 0 && r.left < first.left + 0.01) first = r;
+    }
+    const box = el.getBoundingClientRect();
+    return {
+      x: first.left + win.scrollX,
+      y: first.top + win.scrollY,
+      height: first.height,
+    };
+  }
+  const box = el.getBoundingClientRect();
+  return {
+    x: box.left + px(win.getComputedStyle(el).paddingLeft) + win.scrollX,
+    y: box.top + win.scrollY,
+    height: box.height,
+  };
+}
+
+/**
+ * Build a scene from the root element.
+ *
+ * @param {Element} root
+ * @param {{ name?: string }} [options]
+ * @returns {{ scene: object, stats: object }}
+ */
+function sceneFromElement(root, options = {}) {
+  const doc = root.ownerDocument;
+  const win = doc.defaultView;
+  const rootRect = root.getBoundingClientRect();
+  const originX = rootRect.left + win.scrollX;
+  const originY = rootRect.top + win.scrollY;
+
+  const stats = { elements: 0, text: 0, rects: 0, skipped: 0, truncated: false };
+
+  const at = (pageX, pageY) => ({
+    x: Math.round((pageX - originX) * 100) / 100,
+    y: Math.round((pageY - originY) * 100) / 100,
+  });
+
+  /**
+   * @param {Element} el
+   * @param {number} depth
+   * @returns {object|null} an element for the scene
+   */
+  function convert(el, depth) {
+    if (depth > MAX_DEPTH) return null;
+    if (stats.elements >= MAX_NODES) {
+      stats.truncated = true;
+      return null;
+    }
+    if (el.nodeType !== Node.ELEMENT_NODE) return null;
+    if (SKIP_TAGS.has(el.tagName)) return null;
+
+    const style = win.getComputedStyle(el);
+    if (!isVisible(el, style)) {
+      stats.skipped++;
+      return null;
+    }
+
+    const box = el.getBoundingClientRect();
+    const pos = at(box.left + win.scrollX, box.top + win.scrollY);
+    const width = Math.round(box.width * 100) / 100;
+    const height = Math.round(box.height * 100) / 100;
+    const bg = parseColor(style.backgroundColor);
+    const radius = Math.round(
+      Math.min(px(style.borderTopLeftRadius), width / 2, height / 2)
+    );
+
+    const text = ownText(el);
+    const hasBox = bg || radius > 0 || style.backgroundImage !== "none";
+
+    // A text-only element with no box becomes a TEXT node at the first line box.
+    if (text && !hasBox && TEXT_TAGS.has(el.tagName)) {
+      stats.text++;
+      stats.elements++;
+      const origin = textOrigin(el, win);
+      const p = at(origin.x, origin.y);
+      return {
+        text: {
+          characters: text,
+          x: p.x,
+          // The range rect top is the line box top; nudge to the text baseline
+          // area so the glyphs land where the browser drew them.
+          y: Math.round((p.y + 1) * 100) / 100,
+          size: px(style.fontSize) || 16,
+          fill: parseColor(style.color)?.hex ?? "#000000",
+        },
+      };
+    }
+
+    // Everything else with a box becomes a FRAME (so children can nest into it)
+    // or a RECT when it has no children worth keeping.
+    const children = [];
+    for (const child of el.children) {
+      const converted = convert(child, depth + 1);
+      if (converted) children.push(converted);
+    }
+
+    // Text that sits directly in a container is placed too, so it is not lost.
+    if (text && !TEXT_TAGS.has(el.tagName)) {
+      const origin = textOrigin(el, win);
+      const p = at(origin.x, origin.y);
+      children.push({
+        text: {
+          characters: text,
+          x: p.x,
+          y: Math.round((p.y + 1) * 100) / 100,
+          size: px(style.fontSize) || 16,
+          fill: parseColor(style.color)?.hex ?? "#000000",
+        },
+      });
+      stats.text++;
+    }
+
+    if (children.length === 0 && !bg && !hasBox) {
+      // An empty wrapper: nothing to draw.
+      return null;
+    }
+
+    stats.elements++;
+    if (children.length === 0) {
+      stats.rects++;
+      return {
+        rect: {
+          name: labelFor(el),
+          width,
+          height,
+          x: pos.x,
+          y: pos.y,
+          fill: bg?.hex ?? "#ffffff",
+          radius,
+        },
+      };
+    }
+
+    return {
+      frame: {
+        name: labelFor(el),
+        width,
+        height,
+        x: pos.x,
+        y: pos.y,
+        fill: bg?.hex ?? "#ffffff",
+        children: children.map((c) => shiftInto(c, pos, originX, originY)),
+      },
+    };
+  }
+
+  /**
+   * Children were measured in page coordinates. Inside a frame they must be
+   * relative to the frame origin, which is what Figma expects.
+   */
+  function shiftInto(child, parentPos, pageOriginX, pageOriginY) {
+    const entry = Object.entries(child)[0];
+    if (!entry) return child;
+    const [kind, value] = entry;
+    return {
+      [kind]: { ...value, x: round2(value.x - parentPos.x), y: round2(value.y - parentPos.y) },
+    };
+  }
+
+  const rootChildren = [];
+  for (const child of root.children) {
+    const converted = convert(child, 1);
+    if (converted) rootChildren.push(converted);
+  }
+  // Text directly inside the root.
+  const rootText = ownText(root);
+  if (rootText) {
+    const origin = textOrigin(root, win);
+    const p = at(origin.x, origin.y);
+    rootChildren.push({
+      text: {
+        characters: rootText,
+        x: p.x,
+        y: round2(p.y + 1),
+        size: px(win.getComputedStyle(root).fontSize) || 16,
+        fill: parseColor(win.getComputedStyle(root).color)?.hex ?? "#000000",
+      },
+    });
+  }
+
+  const rootStyle = win.getComputedStyle(root);
+  const rootFill = parseColor(rootStyle.backgroundColor)?.hex ?? "#ffffff";
+  const name = options.name || root.getAttribute?.("data-name") || labelFor(root);
+
+  const scene = {
+    name,
+    elements: [
+      {
+        frame: {
+          name,
+          width: round2(rootRect.width) || 1,
+          height: round2(rootRect.height) || 1,
+          x: 0,
+          y: 0,
+          fill: rootFill,
+          children: rootChildren,
+        },
+      },
+    ],
+  };
+
+  return { scene, stats };
+  }
+
+  NS.sceneFromElement = sceneFromElement;
+  NS.parseColor = parseColor;
+})();
+
+function round2(n) {
+  return Math.round(n * 100) / 100;
+}
+
+function labelFor(el) {
+  const id = el.getAttribute?.("id");
+  const cls = el.getAttribute?.("class");
+  const dataName = el.getAttribute?.("data-name");
+  if (dataName) return dataName;
+  const base = el.tagName.toLowerCase();
+  if (id) return `${base}#${id}`;
+  if (cls) {
+    const first = cls.trim().split(/\s+/)[0];
+    if (first) return `${base}.${first}`;
+  }
+  return base;
+}
