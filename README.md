@@ -1,55 +1,96 @@
 # CodeToFrame
 
-Capture a real webpage and paste it straight onto a Figma canvas — `Ctrl+C` in the browser,
-`Ctrl+V` in Figma, no plugin and no account. Rewrite of the earlier TypeScript project
-([CodeToFrame-ts](https://github.com/aindragt/CodeToFrame-ts)) as a Rust engine.
+Copy a webpage, paste it onto a Figma canvas as real layers. No plugin, no
+account, no server, no upload.
 
-The hard part of this project is not the DOM-to-layout conversion. It is the destination format:
-Figma accepts pasted content only as an undocumented `fig-kiwi` binary payload embedded in the
-Windows `HTML Format` clipboard. This repository starts from proof that the format can be
-produced from scratch.
+The pieces Figma cares about are reverse engineered and reimplemented in Rust:
+the `fig-kiwi` payload, the kiwi message encoding, the glyph outlines text needs,
+and the Windows clipboard format. Everything runs locally.
 
-## Proof of concept (done)
+## What works today
 
-Everything below was verified against Figma Desktop (payload format version 110) by writing the
-clipboard and pasting into a live file.
-
-| Claim | Evidence |
+| Piece | State |
 |---|---|
-| Figma clipboard payload can be decoded and re-encoded | copied frame renamed through a script, pasted back |
-| A scene can be built from an empty message | frame + rectangle appeared, nothing copied |
-| `pasteID` / `fileKey` act as a server-side cache key | a fresh id makes Figma render the payload instead of the cached scene |
-| `DOCUMENT` / `CANVAS` require guids `0:0` / `0:1` | new session ids for both made the paste silently fail |
-| Text requires precomputed `derivedTextData` + glyph outline blobs | text without them does not render |
-| Glyph blobs are opcode + float32 streams, contours must be closed explicitly, outer winding clockwise | a fully hand-authored `HELLO` rendered correctly |
+| fig-kiwi payload (schema + message, byte-identical round trip) | proven |
+| Paste into Figma Desktop from a locally built payload | proven, measured |
+| Real font text (TrueType glyph outlines, `derivedTextData`) | proven |
+| Chrome extension: generate + copy, then Ctrl+V in Figma | proven, measured |
+| Kerning (`kern`/`GPOS`), CFF/OTF fonts, `.ttc` | not yet |
+| Multi-line text, wrapping, alignment | not yet |
+| Images, gradients, effects | not yet |
 
-Details, format tables and tooling: [`spikes/clipboard-dump/FINDINGS.md`](spikes/clipboard-dump/FINDINGS.md).
+Every "proven" above means it was pasted into Figma Desktop and the node count
+was measured before and after, not that the code looked right. The measurement
+protocol is in `spikes/clipboard-dump/STATUS-PASTE.md`.
 
-## Architecture
-
-```
-Chrome extension (JS, platform requirement)
-  └─ reads DOM + computed styles, writes text/html to the clipboard
-
-codeframe-core (Rust → WASM, shared by the extension and the CLI)
-  ├─ figkiwi   kiwi schema reader + message encoder
-  ├─ glyph     font outlines → Figma glyph blobs
-  ├─ scene     DOM model → node changes
-  └─ clipboard CF_HTML assembly
-```
-
-No server, no upload, no Figma account.
-
-## Status
-
-- Format research and clipboard spike: **complete**
-- Rust engine: **next**, see [`docs/ROADMAP.md`](docs/ROADMAP.md) for the ordered plan.
-
-## Repository layout
+## Layout
 
 ```
-docs/         roadmap and notes
-fixtures/     captured schema + figmeta samples used by the encoder
-spikes/       clipboard research, findings, tooling, captured payloads
-tools/        Node helpers used for the spike (not part of the final product)
+crates/core          the engine: kiwi codec, scene builder, font outlines
+crates/cli           `codeframe` command for inspection and round-trip testing
+extension/           Chrome extension (MV3): content script + JSON scene + wasm
+tools/               measurement harnesses and probes (not shipped)
+fixtures/template/   node attribute templates frozen from a real Figma capture
 ```
+
+## Build
+
+```bash
+cargo test -p codeframe-core          # unit + scene tests
+node tools/build-extension.mjs        # build wasm into extension/
+```
+
+`tools/build-extension.mjs --watch` rebuilds the wasm on save.
+
+## Use the extension
+
+1. `node tools/build-extension.mjs`
+2. Chrome → `chrome://extensions` → Developer mode → **Load unpacked** →
+   select the `extension/` folder
+3. Open any page, press `Ctrl+Shift+E` (or use the popup)
+4. In Figma: click the canvas, press `Ctrl+V`
+
+## Why it is built this way
+
+**Why WASM.** A browser extension cannot run a native binary. Rust compiled to
+`wasm32-unknown-unknown` gives the same engine to the extension and the CLI, with
+no server in between. The module exports a plain C ABI, so there is no
+`wasm-bindgen` step.
+
+**Why the clipboard carries only a fragment.** Chrome always writes its own
+CF_HTML header and treats the `text/html` you give it as page content. Handing it
+a whole CF_HTML document gets that document wrapped inside another one, with the
+payload markers HTML-escaped. Sending only the fragment lets Chrome write the
+header, and Figma reads the `data-buffer` attribute after parsing, where the
+escapes are already resolved. This was measured, not assumed: see
+`spikes/clipboard-dump/STATUS-PASTE.md`.
+
+**Why zstd needs the one-shot compressor.** Figma writes *single-segment* zstd
+frames (frame header `0x60`). A streaming encoder cannot know the input length up
+front, so it writes a streaming frame (`0x00`), and Figma rejects it even though
+the decompressed bytes are identical. The wasm build skips zstd entirely and uses
+raw deflate for the message chunk, which Figma also accepts — proven by paste.
+
+## Measured, not guessed
+
+`spikes/clipboard-dump/STATUS-PASTE.md` records what has been proven in Figma and
+what has not. Two rules that came out of getting the measurement wrong first:
+
+- **Never trust `Ctrl+C` immediately after `Ctrl+V`.** If Figma selects nothing,
+  `Ctrl+C` hands back our own clipboard and the test passes while nothing landed.
+  The harness clears the clipboard, then `Ctrl+A` + `Ctrl+C`, and compares node
+  counts.
+- **A trap in wasm is not a logic error.** `panic = "abort"` hides the message, so
+  the wasm build carries a panic hook that writes into a readable memory slot.
+
+## Known limits
+
+- Chrome rewrites the clipboard HTML it is given, so the payload always arrives
+  with escaped markers. Figma handles it; anything reading the clipboard as a raw
+  string would not.
+- The extension runs its DOM conversion in the page, so it can only capture what
+  the page actually renders. Virtualized lists capture only what is on screen.
+- Scenes are capped at 400 elements and 24 levels deep, so a huge page is
+  truncated rather than dropped.
+- The engine targets Figma's schema v110. If Figma changes it, the payload needs
+  re-deriving from a fresh capture; `cargo test` will not catch that on its own.
