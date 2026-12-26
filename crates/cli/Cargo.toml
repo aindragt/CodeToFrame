@@ -1,0 +1,13 @@
+[package]
+name = "codeframe-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI for CodeToFrame: capture a page and put a Figma-ready payload on the clipboard"
+
+[[bin]]
+name = "codeframe"
+path = "src/main.rs"
+
+[dependencies]
+codeframe-core = { workspace = true }

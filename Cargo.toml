@@ -1,0 +1,27 @@
+[workspace]
+members = ["crates/core", "crates/cli"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+codeframe-core = { path = "crates/core" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+# Release build that keeps panic messages and debug info. Used to debug the wasm
+# target, where the optimised build turns every panic into a bare `unreachable`.
+# Not shipped: larger, and nothing the extension needs.
+[profile.wasmd]
+inherits = "release"
+panic = "unwind"
+strip = false
+debug = true
+opt-level = 1

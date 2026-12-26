@@ -1,0 +1,16 @@
+{
+  "version": 110,
+  "schema_definitions": 680,
+  "schema_chunk_bytes": 35855,
+  "template_message_bytes": 1320,
+  "node_types": [
+    "DOCUMENT",
+    "CANVAS",
+    "FRAME",
+    "FRAME",
+    "TEXT",
+    "ROUNDED_RECTANGLE",
+    "VECTOR"
+  ],
+  "source": "HTML_Format.txt"
+}

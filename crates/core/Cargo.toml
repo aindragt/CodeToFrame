@@ -1,0 +1,30 @@
+[package]
+name = "codeframe-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Figma clipboard (fig-kiwi) encoder, scene builder and font tooling"
+
+[lib]
+name = "codeframe_core"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+# Pure-Rust deflate; compiles for wasm32-unknown-unknown without a C toolchain.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# Native-only zstd. Gated because zstd-sys needs a C compiler and libc, which a
+# wasm build does not have. The wasm target therefore uses the deflate chunk,
+# which Figma also accepts — proven by paste, not assumed.
+zstd = { version = "0.13", optional = true, default-features = false }
+# Scene descriptions arrive as JSON from the extension. Only the wasm entry point
+# parses them, so the dependency follows that feature.
+serde_json = { version = "1", optional = true, default-features = false, features = ["alloc"] }
+
+[features]
+default = ["zstd-chunks"]
+zstd-chunks = ["dep:zstd"]
+# Build without the native zstd dependency (wasm, or any host without a C
+# compiler). Message chunks are then raw deflate, which Figma accepts.
+no-zstd = []
+# Expose the C-ABI entry points the Chrome extension calls.
+wasm = ["dep:serde_json"]

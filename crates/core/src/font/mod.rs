@@ -1,0 +1,680 @@
+//! Dependency-free TrueType/sfnt reader.
+//!
+//! Supports: `head`, `hhea`, `maxp`, `hmtx`, `cmap` (formats 4 and 12), `loca`,
+//! `glyf` (simple + composite glyphs) and `name`. CFF-flavoured fonts are
+//! rejected with a clear error.
+
+pub mod blob;
+
+use super::Error;
+
+fn u8_at(d: &[u8], o: usize) -> Result<u8, Error> {
+    d.get(o)
+        .copied()
+        .ok_or_else(|| Error(format!("font read out of bounds at {o}")))
+}
+
+fn u16_at(d: &[u8], o: usize) -> Result<u16, Error> {
+    Ok(u16::from_be_bytes([u8_at(d, o)?, u8_at(d, o + 1)?]))
+}
+
+fn i16_at(d: &[u8], o: usize) -> Result<i16, Error> {
+    Ok(i16::from_be_bytes([u8_at(d, o)?, u8_at(d, o + 1)?]))
+}
+
+fn u32_at(d: &[u8], o: usize) -> Result<u32, Error> {
+    Ok(u32::from_be_bytes([
+        u8_at(d, o)?,
+        u8_at(d, o + 1)?,
+        u8_at(d, o + 2)?,
+        u8_at(d, o + 3)?,
+    ]))
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Table {
+    offset: usize,
+    length: usize,
+}
+
+/// One drawing command, coordinates in font units (y up).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Seg {
+    Line([f32; 2]),
+    Quad([f32; 2], [f32; 2]),
+}
+
+/// A contour: start point plus segments; implicitly closed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Contour {
+    pub start: [f32; 2],
+    pub segs: Vec<Seg>,
+}
+
+pub struct TrueType {
+    data: Vec<u8>,
+    tables: Vec<(String, Table)>,
+    pub units_per_em: u16,
+    pub ascender: i16,
+    pub descender: i16,
+    pub line_gap: i16,
+    pub num_glyphs: u16,
+    num_h_metrics: u16,
+    index_to_loc_format: i16,
+    cmap_sub: usize,
+    cmap_format: u16,
+}
+
+impl TrueType {
+    pub fn parse(data: Vec<u8>) -> Result<TrueType, Error> {
+        let tag = u32_at(&data, 0)?;
+        let is_sfnt = tag == 0x0001_0000
+            || &data[0..4] == b"true"
+            || &data[0..4] == b"ttcf"
+            || &data[0..4] == b"OTTO";
+        if !is_sfnt {
+            return Err(Error("not an sfnt font (unknown signature)".into()));
+        }
+        if &data[0..4] == b"ttcf" {
+            return Err(Error(
+                "font collections (.ttc) are not supported yet; extract a single font".into(),
+            ));
+        }
+
+        let num_tables = u16_at(&data, 4)? as usize;
+        let mut tables = Vec::with_capacity(num_tables);
+        for i in 0..num_tables {
+            let rec = 12 + i * 16;
+            let tag = String::from_utf8_lossy(&data[rec..rec + 4]).to_string();
+            let table = Table {
+                offset: u32_at(&data, rec + 8)? as usize,
+                length: u32_at(&data, rec + 12)? as usize,
+            };
+            tables.push((tag, table));
+        }
+
+        let find = |name: &str| -> Option<Table> {
+            tables
+                .iter()
+                .find(|(t, _)| t == name)
+                .map(|(_, t)| *t)
+        };
+
+        if find("CFF ").is_some() || find("CFF2").is_some() {
+            return Err(Error(
+                "this is a CFF/PostScript-flavoured OpenType font; convert it to TrueType outlines first"
+                    .into(),
+            ));
+        }
+        for need in ["head", "hhea", "maxp", "hmtx", "cmap", "loca", "glyf"] {
+            if find(need).is_none() {
+                return Err(Error(format!("font is missing the `{need}` table")));
+            }
+        }
+
+        let head = find("head").unwrap();
+        let units_per_em = u16_at(&data, head.offset + 18)?;
+        let index_to_loc_format = i16_at(&data, head.offset + 50)?;
+
+        let hhea = find("hhea").unwrap();
+        let ascender = i16_at(&data, hhea.offset + 4)?;
+        let descender = i16_at(&data, hhea.offset + 6)?;
+        let line_gap = i16_at(&data, hhea.offset + 8)?;
+        let num_h_metrics = u16_at(&data, hhea.offset + 34)?;
+
+        let num_glyphs = u16_at(&data, find("maxp").unwrap().offset + 4)?;
+
+        // Pick the best Unicode cmap subtable: prefer format 12 (full range),
+        // then format 4.
+        let cmap = find("cmap").unwrap();
+        let num_sub = u16_at(&data, cmap.offset + 2)? as usize;
+        let mut best: Option<(usize, u16, u8)> = None; // (offset, format, score)
+        for i in 0..num_sub {
+            let rec = cmap.offset + 4 + i * 8;
+            let platform = u16_at(&data, rec)?;
+            let encoding = u16_at(&data, rec + 2)?;
+            let sub = cmap.offset + u32_at(&data, rec + 4)? as usize;
+            let format = u16_at(&data, sub)?;
+            if format != 4 && format != 12 {
+                continue;
+            }
+            let unicode = matches!(
+                (platform, encoding),
+                (3, 1) | (3, 10) | (0, _)
+            );
+            if !unicode {
+                continue;
+            }
+            let mut score: u8 = 0;
+            if format == 12 {
+                score += 2;
+            }
+            if platform == 3 && encoding == 10 {
+                score += 2;
+            }
+            if best.map_or(true, |(_, _, s)| score > s) {
+                best = Some((sub, format, score));
+            }
+        }
+        let (cmap_sub, cmap_format) = match best {
+            Some((off, fmt, _)) => (off, fmt),
+            None => {
+                return Err(Error(
+                    "font has no usable Unicode cmap subtable (format 4 or 12)".into(),
+                ))
+            }
+        };
+
+        Ok(TrueType {
+            data,
+            tables,
+            units_per_em,
+            ascender,
+            descender,
+            line_gap,
+            num_glyphs,
+            num_h_metrics,
+            index_to_loc_format,
+            cmap_sub,
+            cmap_format,
+        })
+    }
+
+    fn table(&self, name: &str) -> Option<Table> {
+        self.tables
+            .iter()
+            .find(|(t, _)| t == name)
+            .map(|(_, t)| *t)
+    }
+
+    fn loca(&self, gid: u16) -> Result<usize, Error> {
+        let loca = self.table("loca").unwrap();
+        let i = gid as usize;
+        if self.index_to_loc_format == 0 {
+            Ok(u16_at(&self.data, loca.offset + i * 2)? as usize * 2)
+        } else {
+            Ok(u32_at(&self.data, loca.offset + i * 4)? as usize)
+        }
+    }
+
+    pub fn advance_width(&self, gid: u16) -> f32 {
+        let hmtx = match self.table("hmtx") {
+            Some(t) => t,
+            None => return 0.0,
+        };
+        let idx = gid.min(self.num_h_metrics.saturating_sub(1)) as usize;
+        u16_at(&self.data, hmtx.offset + idx * 4).unwrap_or(0) as f32
+    }
+
+    /// Kerning adjustment between two glyphs, in font units.
+    ///
+    /// Only the legacy `kern` table (format 0) is read. Most fonts shipped in the
+    /// last decade keep their kerning in `GPOS` instead, so this returns `None` for
+    /// those and text is laid out with plain advances: visibly looser, never wrong.
+    /// Reading `GPOS` means contextual and class-based lookups, which is separate
+    /// work rather than a tweak here.
+    pub fn kern(&self, left: u16, right: u16) -> Option<i16> {
+        let kern = self.table("kern")?;
+        let d = &self.data;
+        let version = u16_at(d, kern.offset).ok()?;
+        // Apple's version is 1.0 with a 32-bit header; Microsoft's is 0.
+        if version != 0 {
+            return None;
+        }
+        let num_tables = u16_at(d, kern.offset + 2).ok()? as usize;
+        let mut at = kern.offset + 4;
+        for _ in 0..num_tables {
+            let length = u16_at(d, at + 2).ok()? as usize;
+            let coverage = u16_at(d, at + 4).ok()?;
+            let format = coverage >> 8;
+            // Bit 0 of the low byte means horizontal; format 0 is the sorted pair
+            // list, the only format in practical use.
+            if format == 0 && (coverage & 0x1) != 0 {
+                let pairs = u16_at(d, at + 6).ok()? as usize;
+                let base = at + 14;
+                let key = ((left as u32) << 16) | right as u32;
+                // Pairs are sorted by the combined key; binary search it.
+                let (mut lo, mut hi) = (0usize, pairs);
+                while lo < hi {
+                    let mid = (lo + hi) / 2;
+                    let entry = base + mid * 6;
+                    let entry_key = ((u16_at(d, entry).ok()? as u32) << 16)
+                        | u16_at(d, entry + 2).ok()? as u32;
+                    if entry_key == key {
+                        return Some(u16_at(d, entry + 4).ok()? as i16);
+                    }
+                    if entry_key < key {
+                        lo = mid + 1;
+                    } else {
+                        hi = mid;
+                    }
+                }
+            }
+            if length == 0 {
+                break;
+            }
+            at += length;
+        }
+        None
+    }
+
+    pub fn glyph_for_char(&self, ch: char) -> Option<u16> {
+        let cp = ch as u32;
+        let gid = match self.cmap_format {
+            4 => self.cmap4(cp),
+            12 => self.cmap12(cp),
+            _ => 0,
+        };
+        if gid == 0 && cp != 0 {
+            None
+        } else {
+            Some(gid)
+        }
+    }
+
+    fn cmap4(&self, cp: u32) -> u16 {
+        if cp > 0xffff {
+            return 0;
+        }
+        let sub = self.cmap_sub;
+        let d = &self.data;
+        let seg_count_x2 = match u16_at(d, sub + 6) {
+            Ok(v) => v as usize,
+            Err(_) => return 0,
+        };
+        let seg_count = seg_count_x2 / 2;
+        let end_codes = sub + 14;
+        let start_codes = end_codes + seg_count_x2 + 2;
+        let id_deltas = start_codes + seg_count_x2;
+        let id_range_offsets = id_deltas + seg_count_x2;
+
+        for i in 0..seg_count {
+            let end = match u16_at(d, end_codes + i * 2) {
+                Ok(v) => v as u32,
+                Err(_) => return 0,
+            };
+            if cp > end {
+                continue;
+            }
+            let start = match u16_at(d, start_codes + i * 2) {
+                Ok(v) => v as u32,
+                Err(_) => return 0,
+            };
+            if cp < start {
+                return 0;
+            }
+            let delta = match i16_at(d, id_deltas + i * 2) {
+                Ok(v) => v as i32,
+                Err(_) => return 0,
+            };
+            let range_offset = match u16_at(d, id_range_offsets + i * 2) {
+                Ok(v) => v as usize,
+                Err(_) => return 0,
+            };
+            if range_offset == 0 {
+                return ((cp as i32 + delta) & 0xffff) as u16;
+            }
+            let addr = id_range_offsets + i * 2 + range_offset + (cp - start) as usize * 2;
+            let g = match u16_at(d, addr) {
+                Ok(v) => v,
+                Err(_) => return 0,
+            };
+            if g == 0 {
+                return 0;
+            }
+            return ((g as i32 + delta) & 0xffff) as u16;
+        }
+        0
+    }
+
+    fn cmap12(&self, cp: u32) -> u16 {
+        let sub = self.cmap_sub;
+        let d = &self.data;
+        let n_groups = match u32_at(d, sub + 12) {
+            Ok(v) => v as usize,
+            Err(_) => return 0,
+        };
+        let groups = sub + 16;
+        for i in 0..n_groups {
+            let g = groups + i * 12;
+            let start = match u32_at(d, g) {
+                Ok(v) => v,
+                Err(_) => return 0,
+            };
+            let end = match u32_at(d, g + 4) {
+                Ok(v) => v,
+                Err(_) => return 0,
+            };
+            if cp < start || cp > end {
+                continue;
+            }
+            let start_gid = match u32_at(d, g + 8) {
+                Ok(v) => v,
+                Err(_) => return 0,
+            };
+            return (start_gid + (cp - start)) as u16;
+        }
+        0
+    }
+
+    /// Contours of a glyph in font units, y up. Empty for space-like glyphs.
+    pub fn glyph_contours(&self, gid: u16) -> Result<Vec<Contour>, Error> {
+        self.glyph_contours_depth(gid, 0)
+    }
+
+    fn glyph_contours_depth(&self, gid: u16, depth: u32) -> Result<Vec<Contour>, Error> {
+        if depth > 8 {
+            return Err(Error("composite glyph nesting too deep".into()));
+        }
+        let glyf = self.table("glyf").unwrap();
+        let start = glyf.offset + self.loca(gid)?;
+        let end = glyf.offset + if gid + 1 <= self.num_glyphs {
+            self.loca(gid + 1)?
+        } else {
+            glyf.length
+        };
+        if end <= start {
+            return Ok(Vec::new());
+        }
+        let d = self.data.clone();
+        let slice = &d[start..end.min(d.len())];
+        let n_contours = i16_at(slice, 0)?;
+        if n_contours < 0 {
+            return self.composite_contours(slice, depth);
+        }
+        self.simple_contours(slice, n_contours as usize)
+    }
+
+    fn simple_contours(&self, g: &[u8], n_contours: usize) -> Result<Vec<Contour>, Error> {
+        let mut p = 10;
+        let mut end_pts = Vec::with_capacity(n_contours);
+        for i in 0..n_contours {
+            end_pts.push(u16_at(g, p + i * 2)? as usize);
+        }
+        p += n_contours * 2;
+        let instr_len = u16_at(g, p)? as usize;
+        p += 2 + instr_len;
+
+        let num_points = end_pts.last().map(|e| e + 1).unwrap_or(0);
+        let mut flags = vec![0u8; num_points];
+        let mut i = 0;
+        while i < num_points {
+            let f = u8_at(g, p)?;
+            p += 1;
+            flags[i] = f;
+            i += 1;
+            if f & 0x08 != 0 {
+                let mut repeat = u8_at(g, p)?;
+                p += 1;
+                while repeat > 0 && i < num_points {
+                    flags[i] = f;
+                    i += 1;
+                    repeat -= 1;
+                }
+            }
+        }
+
+        let mut xs = vec![0i32; num_points];
+        let mut x = 0i32;
+        for i in 0..num_points {
+            let f = flags[i];
+            if f & 0x02 != 0 {
+                let v = u8_at(g, p)? as i32;
+                p += 1;
+                x += if f & 0x10 != 0 { v } else { -v };
+            } else if f & 0x10 == 0 {
+                x += i16_at(g, p)? as i32;
+                p += 2;
+            }
+            xs[i] = x;
+        }
+        let mut ys = vec![0i32; num_points];
+        let mut y = 0i32;
+        for i in 0..num_points {
+            let f = flags[i];
+            if f & 0x04 != 0 {
+                let v = u8_at(g, p)? as i32;
+                p += 1;
+                y += if f & 0x20 != 0 { v } else { -v };
+            } else if f & 0x20 == 0 {
+                y += i16_at(g, p)? as i32;
+                p += 2;
+            }
+            ys[i] = y;
+        }
+
+        let mut contours = Vec::with_capacity(n_contours);
+        let mut first = 0usize;
+        for &last_pt in &end_pts {
+            let mut pts = Vec::with_capacity(last_pt + 1 - first);
+            for i in first..=last_pt {
+                pts.push((xs[i] as f32, ys[i] as f32, flags[i] & 0x01 != 0));
+            }
+            first = last_pt + 1;
+            if let Some(c) = normalize_contour(&pts) {
+                contours.push(c);
+            }
+        }
+        Ok(contours)
+    }
+
+    fn composite_contours(&self, g: &[u8], depth: u32) -> Result<Vec<Contour>, Error> {
+        let mut p = 10;
+        let mut out = Vec::new();
+        loop {
+            let flags = u16_at(g, p)?;
+            let glyph_index = u16_at(g, p + 2)?;
+            p += 4;
+
+            let (arg1, arg2) = if flags & 0x0001 != 0 {
+                let a = i16_at(g, p)? as f32;
+                let b = i16_at(g, p + 2)? as f32;
+                p += 4;
+                (a, b)
+            } else {
+                let a = u8_at(g, p)? as i16 as f32;
+                let b = u8_at(g, p + 1)? as i16 as f32;
+                p += 2;
+                (a, b)
+            };
+
+            let (dx, dy) = if flags & 0x0002 != 0 {
+                (arg1, arg2)
+            } else {
+                // point matching: treat as offset (approximation used by many renderers
+                // for accented Latin; a full implementation needs the component points)
+                (arg1, arg2)
+            };
+
+            let (a, b, c, dd) = if flags & 0x0008 != 0 {
+                let scale = i16_at(g, p)? as f32 / 16384.0;
+                p += 2;
+                (scale, 0.0, 0.0, scale)
+            } else if flags & 0x0040 != 0 {
+                let sx = i16_at(g, p)? as f32 / 16384.0;
+                let sy = i16_at(g, p + 2)? as f32 / 16384.0;
+                p += 4;
+                (sx, 0.0, 0.0, sy)
+            } else if flags & 0x0080 != 0 {
+                let sx = i16_at(g, p)? as f32 / 16384.0;
+                let s01 = i16_at(g, p + 2)? as f32 / 16384.0;
+                let s10 = i16_at(g, p + 4)? as f32 / 16384.0;
+                let sy = i16_at(g, p + 6)? as f32 / 16384.0;
+                p += 8;
+                (sx, s01, s10, sy)
+            } else {
+                (1.0, 0.0, 0.0, 1.0)
+            };
+
+            let parts = self.glyph_contours_depth(glyph_index, depth + 1)?;
+            for mut contour in parts {
+                let apply = |pt: [f32; 2]| -> [f32; 2] {
+                    [pt[0] * a + pt[1] * c + dx, pt[0] * b + pt[1] * dd + dy]
+                };
+                contour.start = apply(contour.start);
+                for seg in &mut contour.segs {
+                    match seg {
+                        Seg::Line(p0) => *p0 = apply(*p0),
+                        Seg::Quad(p0, p1) => {
+                            *p0 = apply(*p0);
+                            *p1 = apply(*p1);
+                        }
+                    }
+                }
+                out.push(contour);
+            }
+
+            if flags & 0x0020 == 0 {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Family name from the `name` table, preferring the Windows record.
+    pub fn family_name(&self) -> Option<String> {
+        let name = self.table("name")?;
+        let count = u16_at(&self.data, name.offset + 2).ok()? as usize;
+        let string_offset = u16_at(&self.data, name.offset + 4).ok()? as usize;
+        let mut fallback = None;
+        for i in 0..count {
+            let rec = name.offset + 6 + i * 12;
+            let platform = u16_at(&self.data, rec).ok()?;
+            let name_id = u16_at(&self.data, rec + 6).ok()?;
+            let length = u16_at(&self.data, rec + 8).ok()? as usize;
+            let off = u16_at(&self.data, rec + 10).ok()? as usize;
+            if name_id != 1 {
+                continue;
+            }
+            let start = name.offset + string_offset + off;
+            let raw = self.data.get(start..start + length)?;
+            let value = if platform == 3 || platform == 0 {
+                let mut s = String::new();
+                let mut k = 0;
+                while k + 1 < raw.len() {
+                    let cu = u16::from_be_bytes([raw[k], raw[k + 1]]);
+                    s.push(char::from_u32(cu as u32).unwrap_or('\u{fffd}'));
+                    k += 2;
+                }
+                s
+            } else {
+                String::from_utf8_lossy(raw).to_string()
+            };
+            if platform == 3 {
+                return Some(value.trim().to_string());
+            }
+            if fallback.is_none() {
+                fallback = Some(value.trim().to_string());
+            }
+        }
+        fallback
+    }
+
+    /// Subfamily name (nameID 2): "Regular", "Bold", "Italic"...
+    pub fn subfamily_name(&self) -> Option<String> {
+        let name = self.table("name")?;
+        let count = u16_at(&self.data, name.offset + 2).ok()? as usize;
+        let string_offset = u16_at(&self.data, name.offset + 4).ok()? as usize;
+        for i in 0..count {
+            let rec = name.offset + 6 + i * 12;
+            let platform = u16_at(&self.data, rec).ok()?;
+            let name_id = u16_at(&self.data, rec + 6).ok()?;
+            let length = u16_at(&self.data, rec + 8).ok()? as usize;
+            let off = u16_at(&self.data, rec + 10).ok()? as usize;
+            if name_id != 2 || (platform != 3 && platform != 0) {
+                continue;
+            }
+            let start = name.offset + string_offset + off;
+            let raw = self.data.get(start..start + length)?;
+            let mut s = String::new();
+            let mut k = 0;
+            while k + 1 < raw.len() {
+                let cu = u16::from_be_bytes([raw[k], raw[k + 1]]);
+                s.push(char::from_u32(cu as u32).unwrap_or('\u{fffd}'));
+                k += 2;
+            }
+            return Some(s.trim().to_string());
+        }
+        None
+    }
+}
+
+/// Convert a TrueType point list into a contour of line/quadratic segments.
+fn normalize_contour(pts: &[(f32, f32, bool)]) -> Option<Contour> {
+    let n = pts.len();
+    if n == 0 {
+        return None;
+    }
+
+    let mut owned: Vec<(f32, f32, bool)> = pts.to_vec();
+    // `position` returning `None` means every point is off-curve, which is legal
+    // in TrueType. Fall through and synthesize an on-curve point between the
+    // first two instead of giving up on the contour.
+    let start_idx = match owned.iter().position(|p| p.2) {
+        Some(i) => i,
+        None => {
+            let a = owned[0];
+            let b = owned[1 % owned.len()];
+            owned.insert(0, ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0, true));
+            0
+        }
+    };
+    let n = owned.len();
+
+    let mut seq: Vec<(f32, f32, bool)> = Vec::with_capacity(n + 1);
+    for i in 0..=n {
+        seq.push(owned[(start_idx + i) % n]);
+    }
+
+    let start = [seq[0].0, seq[0].1];
+    let mut segs = Vec::new();
+    let mut control: Option<(f32, f32)> = None;
+
+    for &(px, py, on) in &seq[1..] {
+        if on {
+            if let Some((cx, cy)) = control.take() {
+                segs.push(Seg::Quad([cx, cy], [px, py]));
+            } else {
+                segs.push(Seg::Line([px, py]));
+            }
+        } else {
+            if let Some((cx, cy)) = control {
+                let mid = ((cx + px) / 2.0, (cy + py) / 2.0);
+                segs.push(Seg::Quad([cx, cy], [mid.0, mid.1]));
+            }
+            control = Some((px, py));
+        }
+    }
+    if let Some((cx, cy)) = control {
+        segs.push(Seg::Quad([cx, cy], start));
+    }
+
+    Some(Contour { start, segs })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_segoe_ui_if_present() {
+        let path = r"C:\Windows\Fonts\segoeui.ttf";
+        let Ok(bytes) = std::fs::read(path) else {
+            eprintln!("skipping: {path} not available");
+            return;
+        };
+        let font = TrueType::parse(bytes).unwrap();
+        assert_eq!(font.units_per_em, 2048);
+        assert_eq!(font.family_name().as_deref(), Some("Segoe UI"));
+
+        let gid = font.glyph_for_char('A').unwrap();
+        let contours = font.glyph_contours(gid).unwrap();
+        assert!(!contours.is_empty());
+        assert!(font.advance_width(gid) > 0.0);
+
+        // Composites (accented letters) must resolve too.
+        let gid = font.glyph_for_char('é').unwrap();
+        let contours = font.glyph_contours(gid).unwrap();
+        assert!(contours.len() >= 2, "accent composite should have 2+ contours");
+    }
+}
