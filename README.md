@@ -25,7 +25,10 @@ and the Windows clipboard format. Everything runs locally.
 | Page fonts other than Inter (family is always Inter) | not yet |
 | Uniform solid borders (`border: 2px solid ...`), fill alpha, CSS opacity | proven in Figma (border rendered on a FRAME; alpha/opacity fills match browser RGB) |
 | Inline words (`<b>`, `<a>`) kept inside paragraph text | proven in Figma (single text block, no duplicate words) |
-| Gradients, shadows, images, dashed or per-side borders | not yet |
+| CSS `linear-gradient(...)` (angles, `to <side>`, `to <corner>`, 2+ stops, stop alpha) | proven in Figma, measured (interior samples within 6/255 of Chrome; see `STATUS-PASTE.md`) |
+| Drop shadows, multiple shadows, inset shadows (`box-shadow`) | proven in Figma, measured (rounded-rect drop shadows within 6/255; inset interior matches; see known limits for `FRAME` spread) |
+| Composite glyph `i` (signed `i8` byte args in TrueType composite glyphs) | fixed; dot sits over the stem in Figma (x 569..572 for both) |
+| Images (bitmap fills), radial/conic/repeating gradients, dashed or per-side borders | not yet |
 
 "Proven" above means it was pasted into Figma Desktop and the node count was
 measured before and after — and, since a node-count PASS once hid a missing
@@ -131,12 +134,37 @@ what has not. Two rules that came out of getting the measurement wrong first:
   side padding (badges, pills) are centered inside the content box.
 - Boxes carry a solid fill, corner radius and (for uniform solid CSS borders)
   a stroke. Fill alpha (`rgba(..., 0.5)`) becomes paint opacity. Borders that
-  differ per side, dashed/dotted borders, gradients, shadows and images are
-  not emitted. A rectangle with no CSS border no longer inherits the template
-  rectangle's grey border and drop shadow, and a box without a background now
-  gets an empty `fillPaints` (transparent) instead of a white fill. Paint alpha
-  is stored in `paint.opacity` and `authoredColor.c3` with `color.a = 1`, matching
-  Figma's own paint encoding (setting both multiplied alpha twice).
+  differ per side, dashed/dotted borders and images are not emitted. A rectangle
+  with no CSS border no longer inherits the template rectangle's grey border and
+  drop shadow, and a box without a background now gets an empty `fillPaints`
+  (transparent) instead of a white fill. Paint alpha is stored in
+  `paint.opacity` and `authoredColor.c3` with `color.a = 1`, matching Figma's own
+  paint encoding (setting both multiplied alpha twice).
+- `linear-gradient(...)` is emitted as a `GRADIENT_LINEAR` paint on top of the
+  solid background (if any): directions (`to right/bottom/...`, corner directions,
+  `<angle>deg`), any number of stops and per-stop alpha are supported. Radial,
+  conic and repeating gradients, colour hints and multi-layer `background-image`
+  are skipped (only the first `linear-gradient` layer is used). The gradient
+  `transform` is computed from the CSS angle and the node's aspect ratio, and
+  stop positions in `px` are converted to fractions.
+- `box-shadow` is emitted as Figma `DROP_SHADOW` / `INNER_SHADOW` effects:
+  CSS `blur` maps to Figma `radius`, CSS `spread` to Figma `spread`, colour alpha
+  to the effect colour. `border-radius` shadows use the node radius.
+  Measured in Figma Desktop against Chrome (same fixture, pixel samples):
+  gradients within 6/255, rounded-rect drop shadows within 6/255, multi-layer
+  shadows within 11/255 below the box (16/255 in a 1-2px band at the right
+  edge); the inset interior matches within 5/255. Three rough edges:
+  a negative `spread` on a `FRAME` renders as if spread were `0` in Figma
+  Desktop (shadow edge sits ~4-5px lower than Chrome; up to ~19/255 darker just
+  below the frame), and the falloff of an `INNER_SHADOW` is slightly tighter in
+  Figma at the left/right edges (up to ~24/255, ~2px band). Element edges
+  themselves differ by sub-pixel anti-aliasing because the Figma screenshot was
+  captured at 71.6% canvas zoom.
+- Images cannot be carried through the clipboard (known limitation, verified by
+  decoding a real Figma clipboard payload): a Figma `IMAGE` paint only references
+  an uploaded bitmap by a 20-byte SHA-1 hash, and bitmaps are uploaded to Figma's
+  servers. CodeToFrame is offline by design, so `<img>` / `background-image: url(...)`
+  are not emitted.
 
 - Chrome rewrites the clipboard HTML it is given, so the payload always arrives
   with escaped markers. Figma handles it; anything reading the clipboard as a raw

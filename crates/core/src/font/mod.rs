@@ -18,6 +18,10 @@ fn u16_at(d: &[u8], o: usize) -> Result<u16, Error> {
     Ok(u16::from_be_bytes([u8_at(d, o)?, u8_at(d, o + 1)?]))
 }
 
+fn i8_at(d: &[u8], o: usize) -> Result<i8, Error> {
+    Ok(u8_at(d, o)? as i8)
+}
+
 fn i16_at(d: &[u8], o: usize) -> Result<i16, Error> {
     Ok(i16::from_be_bytes([u8_at(d, o)?, u8_at(d, o + 1)?]))
 }
@@ -472,8 +476,9 @@ impl TrueType {
                 p += 4;
                 (a, b)
             } else {
-                let a = u8_at(g, p)? as i16 as f32;
-                let b = u8_at(g, p + 1)? as i16 as f32;
+                // Byte args are signed even when they hold x/y offsets.
+                let a = i8_at(g, p)? as f32;
+                let b = i8_at(g, p + 1)? as f32;
                 p += 2;
                 (a, b)
             };
@@ -655,6 +660,50 @@ fn normalize_contour(pts: &[(f32, f32, bool)]) -> Option<Contour> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn contour_bounds(c: &Contour) -> (f32, f32, f32, f32) {
+        let (mut x0, mut x1) = (c.start[0], c.start[0]);
+        let (mut y0, mut y1) = (c.start[1], c.start[1]);
+        let mut hit = |p: [f32; 2]| {
+            x0 = x0.min(p[0]);
+            x1 = x1.max(p[0]);
+            y0 = y0.min(p[1]);
+            y1 = y1.max(p[1]);
+        };
+        for seg in &c.segs {
+            match seg {
+                Seg::Line(p) => hit(*p),
+                Seg::Quad(p0, p1) => {
+                    hit(*p0);
+                    hit(*p1);
+                }
+            }
+        }
+        (x0, x1, y0, y1)
+    }
+
+    #[test]
+    fn inter_dotted_i_dot_sits_over_stem() {
+        // Inter composes 'i' from dotless-i plus a dot shifted by a signed
+        // byte offset (-16, 0). Reading that byte unsigned threw the dot
+        // ~250 units to the right and detached it from the stem.
+        let font = TrueType::parse(include_bytes!("../../assets/fonts/Inter-Bold.ttf").to_vec()).unwrap();
+        let gid = font.glyph_for_char('i').unwrap();
+        let contours = font.glyph_contours(gid).unwrap();
+        assert_eq!(contours.len(), 2, "Inter 'i' is a two-component composite");
+        let mut stem = contour_bounds(&contours[0]);
+        let mut dot = contour_bounds(&contours[1]);
+        if stem.2 > dot.2 {
+            std::mem::swap(&mut stem, &mut dot);
+        }
+        let stem_cx = (stem.0 + stem.1) / 2.0;
+        let dot_cx = (dot.0 + dot.1) / 2.0;
+        assert!(stem.3 < dot.2, "dot must sit above the stem: {:?} {:?}", stem, dot);
+        assert!(
+            (stem_cx - dot_cx).abs() < 60.0,
+            "dot center {dot_cx} must sit over stem center {stem_cx} (stem={stem:?}, dot={dot:?})"
+        );
+    }
 
     #[test]
     fn reads_segoe_ui_if_present() {

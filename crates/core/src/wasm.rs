@@ -1,4 +1,4 @@
-//! WebAssembly entry point.
+﻿//! WebAssembly entry point.
 //!
 //! The extension cannot run native code, so the same engine is compiled to
 //! `wasm32-unknown-unknown` and called from a content script. The ABI is plain
@@ -20,7 +20,7 @@
 use std::alloc::{alloc, dealloc, Layout};
 
 use crate::scene::text::TextSpec;
-use crate::{Element, Frame, Rect, Rgba, Scene, Templates};
+use crate::{Element, Frame, GradientStop, LinearGradient, Rect, Rgba, Scene, Shadow, Templates};
 
 /// Build a Figma clipboard document from a scene description in JSON.
 ///
@@ -193,7 +193,12 @@ fn pack(status: u8, data: &[u8]) -> *mut u8 {
 ///                  "x": 0, "y": 0, "fill": "#ffffff",
 ///                  "children": [ ... ] } },
 ///     { "rect": { "name": "Banner", "width": 400, "height": 120,
-///                 "x": 40, "y": 40, "fill": "#1e6f50", "radius": 16 } },
+///                 "x": 40, "y": 40, "fill": "#1e6f50", "radius": 16,
+///                 "gradient": { "angle": 135,
+///                               "stops": [ { "color": "#1e6f50", "position": 0 },
+///                                          { "color": "#22d3ee", "position": 1 } ] },
+///                 "shadows": [ { "x": 0, "y": 8, "blur": 24, "spread": -4,
+///                                "color": "#00000029" } ] } },
 ///     { "text": { "characters": "Hello", "x": 40, "y": 24, "size": 32,
 ///                 "fill": "#000000" } }
 ///   ]
@@ -247,6 +252,8 @@ fn element_from_json(v: &serde_json::Value) -> crate::Result<Element> {
             size: (num_field(frame, "width", 100.0), num_field(frame, "height", 100.0)),
             position: (num_field(frame, "x", 0.0), num_field(frame, "y", 0.0)),
             fill: fill_field(frame)?,
+            gradient: gradient_field(frame)?,
+            shadows: shadows_field(frame)?,
             radius: num_field(frame, "radius", 0.0),
             stroke: color_opt(frame, "stroke")?,
             stroke_width: num_field(frame, "strokeWidth", 1.0),
@@ -261,6 +268,8 @@ fn element_from_json(v: &serde_json::Value) -> crate::Result<Element> {
             size: (num_field(rect, "width", 100.0), num_field(rect, "height", 100.0)),
             position: (num_field(rect, "x", 0.0), num_field(rect, "y", 0.0)),
             fill: fill_field(rect)?,
+            gradient: gradient_field(rect)?,
+            shadows: shadows_field(rect)?,
             radius: num_field(rect, "radius", 0.0),
             stroke: color_opt(rect, "stroke")?,
             stroke_width: num_field(rect, "strokeWidth", 1.0),
@@ -340,6 +349,52 @@ fn fill_field(v: &serde_json::Value) -> crate::Result<Option<Rgba>> {
     color_field(v)
 }
 
+/// `gradient: { angle: <deg>, stops: [{ color: "#rrggbb[aa]", position: 0..1 }] }`.
+/// Fewer than two stops cannot form a gradient, so the field is ignored then.
+fn gradient_field(v: &serde_json::Value) -> crate::Result<Option<LinearGradient>> {
+    let Some(g) = v.get("gradient").filter(|g| !g.is_null()) else {
+        return Ok(None);
+    };
+    let angle_deg = num_field(g, "angle", 180.0);
+    let mut stops = Vec::new();
+    if let Some(arr) = g.get("stops").and_then(|s| s.as_array()) {
+        for s in arr {
+            if let Some(color) = color_opt(s, "color")? {
+                stops.push(GradientStop {
+                    color,
+                    position: num_field(s, "position", 0.0).clamp(0.0, 1.0),
+                });
+            }
+        }
+    }
+    if stops.len() < 2 {
+        return Ok(None);
+    }
+    Ok(Some(LinearGradient { angle_deg, stops }))
+}
+
+/// `shadows: [{ x, y, blur, spread, color: "#rrggbb[aa]", inset? }]`.
+fn shadows_field(v: &serde_json::Value) -> crate::Result<Vec<Shadow>> {
+    let Some(arr) = v.get("shadows").and_then(|s| s.as_array()) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for s in arr {
+        let Some(color) = color_opt(s, "color")? else {
+            continue;
+        };
+        out.push(Shadow {
+            offset_x: num_field(s, "x", 0.0),
+            offset_y: num_field(s, "y", 0.0),
+            blur: num_field(s, "blur", 0.0).max(0.0),
+            spread: num_field(s, "spread", 0.0),
+            color,
+            inset: s.get("inset").and_then(|b| b.as_bool()).unwrap_or(false),
+        });
+    }
+    Ok(out)
+}
+
 fn color_field(v: &serde_json::Value) -> crate::Result<Option<Rgba>> {
     color_opt(v, "fill")
 }
@@ -356,5 +411,47 @@ fn color_opt(v: &serde_json::Value, key: &str) -> crate::Result<Option<Rgba>> {
             Ok(Some(c))
         }
         _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_scene_with_gradient_and_shadow_builds() {
+        let json = r##"{
+          "name": "StyleTest",
+          "elements": [
+            { "frame": { "name": "Card", "width": 320, "height": 180, "x": 0, "y": 0,
+                         "fill": "#ffffff", "radius": 12,
+                         "shadows": [ { "x": 0, "y": 8, "blur": 24, "spread": -4, "color": "#0000001a" },
+                                       { "x": 0, "y": 1, "blur": 2, "spread": 0, "color": "#0000000d", "inset": true } ],
+                         "children": [
+                           { "rect": { "name": "Banner", "width": 280, "height": 80, "x": 20, "y": 20,
+                                       "fill": "#102030", "radius": 10,
+                                       "gradient": { "angle": 135, "stops": [
+                                         { "color": "#ff000080", "position": 0 },
+                                         { "color": "#0000ff", "position": 1 } ] },
+                                       "shadows": [ { "x": 0, "y": 2, "blur": 4, "spread": 0, "color": "#00000033" } ] } }
+                         ] } }
+          ]
+        }"##;
+        let html = build_from_json(json).expect("gradient + shadow scene must build");
+        assert!(html.contains("<!--(figma)"), "clipboard payload missing");
+    }
+
+    #[test]
+    fn json_gradient_needs_two_stops_and_shadow_needs_color() {
+        let json = r##"{
+          "elements": [
+            { "rect": { "name": "R", "width": 50, "height": 50,
+                        "fill": "#ffffff",
+                        "gradient": { "angle": 45, "stops": [ { "color": "#ff0000", "position": 0 } ] },
+                        "shadows": [ { "x": 0, "y": 2, "blur": 4 } ] } }
+          ]
+        }"##;
+        let html = build_from_json(json).expect("incomplete style fields are ignored, not fatal");
+        assert!(html.contains("<!--(figma)"));
     }
 }

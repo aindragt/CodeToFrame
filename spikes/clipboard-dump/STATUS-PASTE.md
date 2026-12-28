@@ -206,3 +206,53 @@ kalau pengguna memberi izin saat itu juga. Bersihkan hasil percobaan dengan
 - Inline <b> dan <a> tampil utuh sebagai satu blok teks tanpa pengulangan kata.
 - Layer uji body fixture (id 5449:3830) dihapus lewat plugin guard-ID dan plugin
   sementara dihapus dari daftar Development. Node Page 1 kembali persis 3799.
+
+## 2026-12-28 - Verifikasi gradient, shadow, multiple/inset shadow, dan bug titik huruf `i`
+
+- Payload dihasilkan jalur asli ekstensi unpacked (popup click -> content.js -> WASM
+  -> clipboard) dengan fixture e2e yang diperluas (swatch gradient `to right`,
+  `to bottom`, 45 deg translucent, div.grad 135deg, Fancy frame 3-stop `to bottom right`
+  + shadow, Pillow, Shadow Box, Multi Shadow 2 lapis, Inset Shadow) lalu di-paste
+  satu kali ke PBL (Page 1). Payload: nodeChanges=22 (4 text, 2 stroke, 5 gradient
+  paint, 7 effects).
+- Pembanding: halaman fixture yang sama dirender di Chrome headless 1:1 (viewport
+  1036x900, device-scale-factor=1). Screenshot Figma diambil pada zoom kanvas 71.62%
+  (1 px layar = 1.396 px CSS). Kalibrasi dari tepi body frame: x0=439, y0=227,
+  skala=742/1036 (cocok dengan bbox border merah kartu x=461..761, y=250..818).
+  Sampel dibandingkan per titik (u,v) CSS -> piksel Figma terdekat.
+- Hasil gradient (interior, jauh dari sudut membulat; selisih kanal maksimum /255):
+  - Swatch to-right: n=338, rata-rata 3.11, maks 5 -> arah kiri(merah)->kanan(biru) benar.
+  - Swatch to-bottom: n=338, rata-rata 2.56, maks 6 -> arah atas(merah)->bawah(biru) benar.
+  - Swatch 45deg translucent (biru 50% di atas putih): n=338, selisih 0 (Figma identik).
+  - div.grad 135deg (#1e6f50 -> #3b5bdb): n=423, rata-rata 0.87, maks 2.
+  - Fancy (frame) 3-stop corner pada 200x56: n=381, rata-rata 2.06, maks 4
+    (label putih dikecualikan dari sampel).
+  -> Arah, urutan stop, posisi stop dan alpha terbawa benar; transform CSS->Figma cocok.
+- Hasil shadow (selisih kanal maksimum /255):
+  - Pillow `0 8px 24px -4px rgba(0,0,0,.35)` (rounded rect): n=438+176, rata-rata
+    <=1.95, maks 5 -> radius=blur dan spread=-4 dipetakan benar.
+  - Shadow Box `0 8px 24px -4px rgba(0,0,0,.35)` (rounded rect di dalam stage putih):
+    n=2349+156+234, rata-rata <=1.35, maks 6.
+  - Multi Shadow `0 2px 4px .35, 0 8px 16px .20`: bawah n=1160 rata-rata 3.10 maks 11;
+    sisi kanan maks 16 di 1-2 px dekat tepi (sub-pixel/AA).
+  - Inset Shadow `inset 0 3px 8px rgba(0,0,0,.45)`: pita atas n=648 rata-rata 6.06
+    maks 14; interior n=690 rata-rata 0.58 maks 5; sisi kiri/kanan turun lebih cepat
+    di Figma (maks 24 / 38 pada ~2 px dari tepi) -> falloff INNER_SHADOW Figma sedikit
+    lebih sempit dari Chrome pada blur 8.
+  - FRAME dengan spread negatif (Fixture Card `0 10px 30px -5px rgba(20,22,26,.3)`
+    dan Gradient Frame `0 6px 18px -4px rgba(0,0,0,.3)`): profil di bawah frame cocok
+    dengan model tanpa spread (tepi bayangan di bottom+offset, bukan bottom+offset-|spread|);
+    mis. Fancy v=805.6 CSS: Chrome 228 vs Figma 212 (selisih 16-19), Fancy kanan maks 9.
+    Jadi di Figma Desktop spread negatif pada DROP_SHADOW milik FRAME tampak diabaikan
+    (rounded rect tetap menerapkan spread). Dicatat sebagai known limit di README.
+- Bug huruf `i` (Inter adalah composite glyph: dotless-i + dot dengan offset byte -16):
+  - Penyebab: argumen byte composite glyph dibaca `u8` sehingga -16 menjadi +240 dan
+    titik dot melayang ~256 unit font ke kanan.
+  - Perbaikan: `i8_at` (signed) di crates/core/src/font/mod.rs; unit test
+    `inter_dotted_i_dot_sits_over_stem` lulus.
+  - Terverifikasi di Figma: kata "Fixture" run `i` x=569..572; dot di baris y=334..335
+    x=569..572, stem di baris y=338..348 x=569..572 -> titik tepat di atas stem.
+- Pembersihan: layer uji body (id 5452:3873, 19 descendant) dihapus lewat plugin guard-ID
+  (`CLEANUP_OK removed 5452:3873 before=45 after=44 removedNodes=20`), plugin sementara
+  dihapus dari daftar Development (tersisa SP-05, SP-01). Node Page 1 kembali 3799
+  (44 direct children) diverifikasi lewat Ctrl+A + Ctrl+C + kiwi decode.

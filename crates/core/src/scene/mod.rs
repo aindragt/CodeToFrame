@@ -16,6 +16,11 @@ pub mod text;
 
 pub mod enum_values {
     pub const PAINT_SOLID: u32 = 0;
+    pub const PAINT_GRADIENT_LINEAR: u32 = 1;
+    pub const EFFECT_INNER_SHADOW: u32 = 0;
+    pub const EFFECT_DROP_SHADOW: u32 = 1;
+    pub const INTERPOLATION_COLOR_SPACE_DEFAULT: u32 = 0;
+    pub const INTERPOLATION_HUE_SHORTER: u32 = 0;
     pub const BLEND_NORMAL: u32 = 1;
     pub const NODE_PHASE_CREATED: u32 = 0;
     pub const TEXT_ALIGN_LEFT: u32 = 0;
@@ -108,6 +113,171 @@ fn authored_color(c: Rgba) -> Value {
             .with("c2", Value::Float(c.b))
             .with("c3", Value::Float(c.a)),
     )
+}
+
+// ---------- gradients & shadows ----------
+
+/// One stop of a CSS `linear-gradient(...)`: colour plus position 0..=1 along
+/// the gradient line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GradientStop {
+    pub color: Rgba,
+    pub position: f32,
+}
+
+/// CSS `linear-gradient(<angle>deg, ...)`. `angle_deg` follows CSS: 0 = to top,
+/// 90 = to right, 180 = to bottom (the CSS default).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinearGradient {
+    pub angle_deg: f32,
+    pub stops: Vec<GradientStop>,
+}
+
+/// One CSS `box-shadow` entry.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow {
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub blur: f32,
+    pub spread: f32,
+    pub color: Rgba,
+    pub inset: bool,
+}
+
+/// Gradient stop colours carry their own alpha: a paint stop has no separate
+/// opacity field (unlike `paint.opacity` on SOLID paints).
+fn gradient_stop_color(c: Rgba) -> Value {
+    Value::Object(
+        Message::new()
+            .with("r", Value::Float(c.r))
+            .with("g", Value::Float(c.g))
+            .with("b", Value::Float(c.b))
+            .with("a", Value::Float(c.a.clamp(0.0, 1.0))),
+    )
+}
+
+/// CSS gradient angle + box size -> Figma `Paint.transform`.
+///
+/// Figma's transform maps a point in normalized node space (x,y in 0..1 across
+/// the node's width/height) into gradient space: u is the position along the
+/// gradient line (0 = first stop, 1 = last stop) and v is the perpendicular
+/// band coordinate. The identity transform therefore means u = x, a plain
+/// left-to-right gradient, which is what real Figma captures carry for
+/// horizontal gradients. Handle positions are the inverse image of u = 0 / 1.
+///
+/// CSS defines the gradient line through the box centre with direction
+/// `(sin θ, -cos θ)` (0deg = to top, 90deg = to right, 180deg = to bottom) and
+/// length `|W·dx| + |H·dy|`, so the corners project onto 0 and 1.
+pub fn css_gradient_transform(width: f32, height: f32, angle_deg: f32) -> [f32; 6] {
+    let w = width.max(1e-3);
+    let h = height.max(1e-3);
+    let a = angle_deg.to_radians();
+    let dx = a.sin();
+    let dy = -a.cos();
+    let len = ((w * dx).abs() + (h * dy).abs()).max(1e-3);
+    let ux = w * dx / len;
+    let uy = h * dy / len;
+    let u0 = 0.5 - (w * dx + h * dy) / (2.0 * len);
+    // Perpendicular row, same length as the u row (a rotation+scale in
+    // normalized space), anchored so the box centre maps to v = 0.5.
+    let vx = -uy;
+    let vy = ux;
+    let v0 = 0.5 - (vx + vy) * 0.5;
+    [ux, uy, u0, vx, vy, v0]
+}
+
+fn linear_gradient_paint(width: f32, height: f32, g: &LinearGradient) -> Value {
+    let [m00, m01, m02, m10, m11, m12] = css_gradient_transform(width, height, g.angle_deg);
+    let transform = Value::Object(
+        Message::new()
+            .with("m00", Value::Float(m00))
+            .with("m01", Value::Float(m01))
+            .with("m02", Value::Float(m02))
+            .with("m10", Value::Float(m10))
+            .with("m11", Value::Float(m11))
+            .with("m12", Value::Float(m12)),
+    );
+    let mut stops = Vec::with_capacity(g.stops.len());
+    let mut authored_stops = Vec::with_capacity(g.stops.len());
+    for s in &g.stops {
+        let pos = s.position.clamp(0.0, 1.0);
+        stops.push(Value::Object(
+            Message::new()
+                .with("color", gradient_stop_color(s.color))
+                .with("position", Value::Float(pos)),
+        ));
+        authored_stops.push(Value::Object(
+            Message::new()
+                .with("authoredColor", authored_color(s.color))
+                .with("position", Value::Float(pos)),
+        ));
+    }
+    Value::Object(
+        Message::new()
+            .with("type", Value::Enum(enum_values::PAINT_GRADIENT_LINEAR))
+            .with("opacity", Value::Float(1.0))
+            .with("visible", Value::Bool(true))
+            .with("blendMode", Value::Enum(enum_values::BLEND_NORMAL))
+            .with("stops", Value::Array(stops))
+            .with("transform", transform)
+            .with("stopsVar", Value::Array(vec![]))
+            .with(
+                "interpolationColorSpace",
+                Value::Enum(enum_values::INTERPOLATION_COLOR_SPACE_DEFAULT),
+            )
+            .with(
+                "interpolationHueMethod",
+                Value::Enum(enum_values::INTERPOLATION_HUE_SHORTER),
+            )
+            .with("authoredStops", Value::Array(authored_stops)),
+    )
+}
+
+/// Unlike SOLID paints, Figma carries effect alpha in `color.a` (there is no
+/// `opacity` field on an effect); `authoredColor.c3` mirrors it.
+fn effect_color(c: Rgba) -> Value {
+    Value::Object(
+        Message::new()
+            .with("r", Value::Float(c.r))
+            .with("g", Value::Float(c.g))
+            .with("b", Value::Float(c.b))
+            .with("a", Value::Float(c.a.clamp(0.0, 1.0))),
+    )
+}
+
+fn shadow_effect(s: &Shadow) -> Value {
+    let ty = if s.inset {
+        enum_values::EFFECT_INNER_SHADOW
+    } else {
+        enum_values::EFFECT_DROP_SHADOW
+    };
+    Value::Object(
+        Message::new()
+            .with("type", Value::Enum(ty))
+            .with("offset", vec2(s.offset_x, s.offset_y))
+            .with("radius", Value::Float(s.blur.max(0.0)))
+            .with("visible", Value::Bool(true))
+            .with("blendMode", Value::Enum(enum_values::BLEND_NORMAL))
+            .with("spread", Value::Float(s.spread))
+            .with("showShadowBehindNode", Value::Bool(false))
+            .with("color", effect_color(s.color))
+            .with("authoredColor", authored_color(s.color)),
+    )
+}
+
+/// CSS paints the solid `background-color` below `background-image`, so the
+/// solid fill comes first and the gradient paint is stacked on top of it.
+fn fill_paints(fill: Option<Rgba>, gradient: Option<&LinearGradient>, size: (f32, f32)) -> Value {
+    let mut paints = Vec::new();
+    if let Some(c) = fill {
+        paints.push(c.to_paint());
+    }
+    if let Some(g) = gradient {
+        if g.stops.len() >= 2 {
+            paints.push(linear_gradient_paint(size.0, size.1, g));
+        }
+    }
+    Value::Array(paints)
 }
 
 // ---------- guid helpers ----------
@@ -262,6 +432,10 @@ pub struct Frame {
     pub size: (f32, f32),
     pub position: (f32, f32),
     pub fill: Option<Rgba>,
+    /// CSS `background-image: linear-gradient(...)` painted over the solid fill.
+    pub gradient: Option<LinearGradient>,
+    /// CSS `box-shadow` layers, in source order.
+    pub shadows: Vec<Shadow>,
     /// Corner radius in pixels; 0 leaves the field off the node.
     pub radius: f32,
     /// Uniform border colour; None leaves strokePaints off a FRAME.
@@ -278,6 +452,8 @@ pub struct Rect {
     pub size: (f32, f32),
     pub position: (f32, f32),
     pub fill: Option<Rgba>,
+    pub gradient: Option<LinearGradient>,
+    pub shadows: Vec<Shadow>,
     pub radius: f32,
     pub stroke: Option<Rgba>,
     pub stroke_width: f32,
@@ -387,10 +563,10 @@ impl Builder {
         node.set("name", Value::Str(frame.name.clone()));
         node.set("size", vec2(frame.size.0, frame.size.1));
         node.set("transform", at(frame.position.0, frame.position.1));
-        node.set("fillPaints", match frame.fill {
-            Some(c) => Value::Array(vec![c.to_paint()]),
-            None => Value::Array(vec![]),
-        });
+        node.set(
+            "fillPaints",
+            fill_paints(frame.fill, frame.gradient.as_ref(), frame.size),
+        );
         node.set("stackMode", Value::Enum(enum_values::STACK_MODE_NONE));
         // The FRAME template was captured without cornerRadius, so only add it
         // when the box is actually rounded (badges, buttons, cards).
@@ -408,6 +584,14 @@ impl Builder {
         }
         if frame.opacity < 1.0 {
             node.set("opacity", Value::Float(frame.opacity.clamp(0.0, 1.0)));
+        }
+        // The FRAME template has no effects field; add it only when the box
+        // actually carries a shadow.
+        if !frame.shadows.is_empty() {
+            node.set(
+                "effects",
+                Value::Array(frame.shadows.iter().map(shadow_effect).collect()),
+            );
         }
         nodes.push(node);
 
@@ -444,10 +628,10 @@ impl Builder {
         } else {
             node.remove("cornerRadius");
         }
-        node.set("fillPaints", match rect.fill {
-            Some(c) => Value::Array(vec![c.to_paint()]),
-            None => Value::Array(vec![]),
-        });
+        node.set(
+            "fillPaints",
+            fill_paints(rect.fill, rect.gradient.as_ref(), rect.size),
+        );
         // Keep strokePaints and effects from the template's field set: removing
         // them made Figma's reader trap. But the template's VALUES are a grey
         // border and a drop shadow, which must not leak onto every rectangle.
@@ -462,7 +646,10 @@ impl Builder {
         if rect.stroke.is_some() && rect.stroke_width > 0.0 {
             node.set("strokeWeight", Value::Float(rect.stroke_width));
         }
-        node.set("effects", Value::Array(vec![]));
+        node.set(
+            "effects",
+            Value::Array(rect.shadows.iter().map(shadow_effect).collect()),
+        );
         if rect.opacity < 1.0 {
             node.set("opacity", Value::Float(rect.opacity.clamp(0.0, 1.0)));
         }

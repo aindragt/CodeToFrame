@@ -1,8 +1,11 @@
 //! Fill alpha, borders and opacity reach the node messages, and the ROUNDED_RECTANGLE
 //! template's grey stroke + drop shadow never leak onto our rectangles.
 
-use codeframe_core::kiwi::Value;
-use codeframe_core::scene::{Builder, Element, Frame, Rgba, Rect, Scene, Templates};
+use codeframe_core::kiwi::{Message, Value};
+use codeframe_core::scene::{
+    css_gradient_transform, Builder, Element, Frame, GradientStop, LinearGradient, Rgba, Rect,
+    Scene, Shadow, Templates,
+};
 
 fn build(elements: Vec<Element>) -> Vec<codeframe_core::kiwi::Message> {
     let mut b = Builder::new(Templates::bundled().unwrap());
@@ -18,6 +21,8 @@ fn rect_el(fill: Option<Rgba>, stroke: Option<Rgba>, stroke_width: f32, opacity:
         size: (100.0, 40.0),
         position: (0.0, 0.0),
         fill,
+        gradient: None,
+        shadows: vec![],
         radius: 6.0,
         stroke,
         stroke_width,
@@ -66,6 +71,8 @@ fn frame_border_added_only_when_present() {
         size: (50.0, 50.0),
         position: (0.0, 0.0),
         fill: None,
+        gradient: None,
+        shadows: vec![],
         radius: 0.0,
         stroke: None,
         stroke_width: 1.0,
@@ -90,4 +97,201 @@ fn frame_border_added_only_when_present() {
         Some(Value::Array(items)) => assert!(items.is_empty()),
         other => panic!("fillPaints wrong: {other:?}"),
     }
+}
+
+fn as_obj(v: &Value) -> &Message {
+    match v {
+        Value::Object(m) => m,
+        other => panic!("expected object, got {other:?}"),
+    }
+}
+
+fn arr(v: &Value) -> &[Value] {
+    match v {
+        Value::Array(items) => items,
+        other => panic!("expected array, got {other:?}"),
+    }
+}
+
+fn approx(a: Option<f32>, b: f32) -> bool {
+    matches!(a, Some(v) if (v - b).abs() < 1e-4)
+}
+
+fn kind(v: &Value) -> u32 {
+    match v {
+        Value::Enum(n) => *n,
+        other => panic!("expected enum, got {other:?}"),
+    }
+}
+
+#[test]
+fn css_gradient_transform_maps_css_gradient_line() {
+    // 90deg = to right: identity, u = x.
+    let id = css_gradient_transform(200.0, 100.0, 90.0);
+    for (got, want) in id.iter().zip([1.0, 0.0, 0.0, 0.0, 1.0, 0.0]) {
+        assert!((got - want).abs() < 1e-4, "90deg must be identity: {id:?}");
+    }
+    // 180deg = to bottom: u = y (0 at top, 1 at bottom).
+    let down = css_gradient_transform(200.0, 100.0, 180.0);
+    assert!(down[0].abs() < 1e-4 && (down[1] - 1.0).abs() < 1e-4 && down[2].abs() < 1e-4, "{down:?}");
+    // 0deg = to top: u = 1 - y.
+    let up = css_gradient_transform(200.0, 100.0, 0.0);
+    assert!(up[0].abs() < 1e-4 && (up[1] + 1.0).abs() < 1e-4 && (up[2] - 1.0).abs() < 1e-4, "{up:?}");
+
+    // Any angle: the four corners project onto exactly 0 and 1 (CSS magic corner).
+    let (w, h) = (320.0f32, 140.0f32);
+    for angle in [0.0f32, 27.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 313.0] {
+        let [m00, m01, m02, m10, m11, m12] = css_gradient_transform(w, h, angle);
+        let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)];
+        let us: Vec<f32> = corners.iter().map(|(x, y)| m00 * x + m01 * y + m02).collect();
+        let lo = us.iter().cloned().fold(f32::INFINITY, f32::min);
+        let hi = us.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        assert!((lo - 0.0).abs() < 1e-3 && (hi - 1.0).abs() < 1e-3, "angle {angle}: corner u = {us:?}");
+        // Centre maps to u = 0.5, v = 0.5.
+        let uc = m00 * 0.5 + m01 * 0.5 + m02;
+        let vc = m10 * 0.5 + m11 * 0.5 + m12;
+        assert!((uc - 0.5).abs() < 1e-4 && (vc - 0.5).abs() < 1e-4, "angle {angle}: centre maps to {uc},{vc}");
+    }
+    // 45deg on a non-square box points up-right: start low-left, end high-right.
+    let [m00, m01, m02, _, _, _] = css_gradient_transform(200.0, 100.0, 45.0);
+    let at = |x: f32, y: f32| m00 * x + m01 * y + m02;
+    assert!(at(0.0, 1.0) < at(1.0, 0.0), "45deg must go from bottom-left to top-right");
+}
+
+#[test]
+fn rect_gradient_and_shadows_emit_figma_paints_and_effects() {
+    let rect = Rect {
+        name: "hero".into(),
+        size: (200.0, 100.0),
+        position: (0.0, 0.0),
+        fill: Some(Rgba::rgb(1.0, 0.0, 0.0)),
+        gradient: Some(LinearGradient {
+            angle_deg: 90.0,
+            stops: vec![
+                GradientStop { color: Rgba::rgba(1.0, 0.0, 0.0, 0.5), position: 0.0 },
+                GradientStop { color: Rgba::rgb(0.0, 0.0, 1.0), position: 1.0 },
+            ],
+        }),
+        shadows: vec![
+            Shadow {
+                offset_x: 0.0,
+                offset_y: 4.0,
+                blur: 6.0,
+                spread: -1.0,
+                color: Rgba::rgba(0.0, 0.0, 0.0, 0.1),
+                inset: false,
+            },
+            Shadow {
+                offset_x: 0.0,
+                offset_y: 2.0,
+                blur: 4.0,
+                spread: 0.0,
+                color: Rgba::rgba(0.0, 0.0, 0.0, 0.05),
+                inset: true,
+            },
+        ],
+        radius: 8.0,
+        stroke: None,
+        stroke_width: 1.0,
+        opacity: 1.0,
+    };
+    let nodes = build(vec![Element::Rect(rect)]);
+    let r = nodes.iter().find(|n| n.text("name") == Some("hero")).unwrap();
+
+    // Fill: solid background-color below, linear gradient on top.
+    let fp = arr(r.get("fillPaints").unwrap());
+    assert_eq!(fp.len(), 2, "solid fill + gradient paint expected");
+    assert_eq!(kind(as_obj(&fp[0]).get("type").unwrap()), 0, "SOLID first");
+    let g = as_obj(&fp[1]);
+    assert_eq!(kind(g.get("type").unwrap()), 1, "GRADIENT_LINEAR");
+    assert!(approx(g.float("opacity"), 1.0));
+    let stops = arr(g.get("stops").unwrap());
+    assert_eq!(stops.len(), 2);
+    let s0 = as_obj(&stops[0]);
+    let s0c = as_obj(s0.get("color").unwrap());
+    assert!(approx(s0c.float("a"), 0.5), "gradient stop alpha lives in color.a");
+    assert!(approx(s0.float("position"), 0.0));
+    let s1 = as_obj(&stops[1]);
+    assert!(approx(s1.float("position"), 1.0));
+    let t = as_obj(g.get("transform").unwrap());
+    assert!(approx(t.float("m00"), 1.0) && approx(t.float("m11"), 1.0) && approx(t.float("m02"), 0.0), "90deg transform must be identity");
+    let auth = arr(g.get("authoredStops").unwrap());
+    assert_eq!(auth.len(), 2);
+    assert!(approx(as_obj(&auth[0]).float("position"), 0.0));
+    assert!(g.get("interpolationColorSpace").is_some());
+
+    // Effects: CSS order preserved; DROP_SHADOW = 1, INNER_SHADOW = 0.
+    let fx = arr(r.get("effects").unwrap());
+    assert_eq!(fx.len(), 2);
+    let e0 = as_obj(&fx[0]);
+    assert_eq!(kind(e0.get("type").unwrap()), 1);
+    assert!(approx(e0.float("radius"), 6.0));
+    assert!(approx(e0.float("spread"), -1.0));
+    assert!(approx(as_obj(e0.get("offset").unwrap()).float("y"), 4.0));
+    assert!(approx(as_obj(e0.get("color").unwrap()).float("a"), 0.1));
+    assert!(approx(as_obj(e0.get("authoredColor").unwrap()).float("c3"), 0.1));
+    assert_eq!(kind(e0.get("blendMode").unwrap()), 1);
+    let e1 = as_obj(&fx[1]);
+    assert_eq!(kind(e1.get("type").unwrap()), 0);
+    assert!(approx(e1.float("radius"), 4.0));
+}
+
+#[test]
+fn frame_gets_effects_only_when_it_has_shadows() {
+    let plain = Frame {
+        name: "f-plain".into(),
+        size: (50.0, 50.0),
+        position: (0.0, 0.0),
+        fill: None,
+        gradient: None,
+        shadows: vec![],
+        radius: 0.0,
+        stroke: None,
+        stroke_width: 1.0,
+        opacity: 1.0,
+        children: vec![],
+    };
+    let shadowed = Frame {
+        name: "f-shadow".into(),
+        shadows: vec![Shadow {
+            offset_x: 0.0,
+            offset_y: 1.0,
+            blur: 2.0,
+            spread: 0.0,
+            color: Rgba::rgba(0.0, 0.0, 0.0, 0.05),
+            inset: false,
+        }],
+        ..plain.clone()
+    };
+    let nodes = build(vec![Element::Frame(plain), Element::Frame(shadowed)]);
+    let p = nodes.iter().find(|n| n.text("name") == Some("f-plain")).unwrap();
+    let s = nodes.iter().find(|n| n.text("name") == Some("f-shadow")).unwrap();
+    assert!(p.get("effects").is_none(), "plain frame keeps no effects field");
+    let fx = arr(s.get("effects").unwrap());
+    assert_eq!(fx.len(), 1);
+    assert_eq!(kind(as_obj(&fx[0]).get("type").unwrap()), 1);
+    assert!(approx(as_obj(&fx[0]).float("radius"), 2.0));
+}
+
+#[test]
+fn gradient_with_fewer_than_two_stops_is_dropped() {
+    let rect = Rect {
+        name: "one-stop".into(),
+        size: (100.0, 40.0),
+        position: (0.0, 0.0),
+        fill: Some(Rgba::WHITE),
+        gradient: Some(LinearGradient {
+            angle_deg: 90.0,
+            stops: vec![GradientStop { color: Rgba::BLACK, position: 0.0 }],
+        }),
+        shadows: vec![],
+        radius: 0.0,
+        stroke: None,
+        stroke_width: 1.0,
+        opacity: 1.0,
+    };
+    let nodes = build(vec![Element::Rect(rect)]);
+    let r = nodes.iter().find(|n| n.text("name") == Some("one-stop")).unwrap();
+    assert_eq!(arr(r.get("fillPaints").unwrap()).len(), 1, "only the solid fill remains");
+    assert!(arr(r.get("effects").unwrap()).is_empty());
 }

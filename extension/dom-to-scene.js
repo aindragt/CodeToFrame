@@ -19,12 +19,18 @@ function px(value) {
   return Number.isFinite(n) ? n : 0;
 }
 
-/** "rgb(1, 2, 3)" / "rgba(1, 2, 3, 0.5)" / "#fff" -> { hex, alpha } */
-function parseColor(value) {
+/**
+ * "rgb(1, 2, 3)" / "rgba(1, 2, 3, 0.5)" / "#fff" -> { hex, alpha }
+ *
+ * Transparent colours return null unless `keepTransparent` is set; gradient
+ * stops need the alpha-0 endpoints (`transparent`, `rgba(..., 0)`), while a
+ * transparent background means "no fill".
+ */
+function parseColor(value, keepTransparent = false) {
   if (!value) return null;
   const v = value.trim().toLowerCase();
 
-  if (v === "transparent") return null;
+  if (v === "transparent") return keepTransparent ? { hex: "#000000", alpha: 0 } : null;
 
   const rgb = /^rgba?\(([^)]+)\)$/.exec(v);
   if (rgb) {
@@ -34,7 +40,7 @@ function parseColor(value) {
     const b = Number(parts[2]);
     const a = parts.length > 3 ? Number(parts[3]) : 1;
     if (![r, g, b, a].every(Number.isFinite)) return null;
-    if (a === 0) return null;
+    if (a === 0 && !keepTransparent) return null;
     return { hex: toHex(r, g, b), alpha: a };
   }
 
@@ -85,6 +91,199 @@ function uniformBorder(style) {
     else if (hex !== h) return null;
   }
   return { color: hex, width: Math.round(w0 * 100) / 100 };
+}
+
+/** Split on `sep` only outside parentheses (commas inside rgba() stay put). */
+function splitTopLevel(text, sep) {
+  const out = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of text) {
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    if (ch === sep && depth === 0) {
+      out.push(cur);
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) out.push(cur);
+  return out.map((s) => s.trim()).filter(Boolean);
+}
+
+/** Split a CSS value on whitespace outside parentheses. */
+function words(text) {
+  const out = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of text) {
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    if (/\s/.test(ch) && depth === 0) {
+      if (cur) {
+        out.push(cur);
+        cur = "";
+      }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/**
+ * Computed `box-shadow` -> array of `{ x, y, blur, spread, color, inset? }`.
+ *
+ * Figma's DROP_SHADOW / INNER_SHADOW `radius` and `spread` match the CSS blur
+ * radius and spread 1:1 (confirmed against real Figma captures of Tailwind
+ * shadow utilities, e.g. `0 4px 6px -1px` -> offset(0,4) radius 6 spread -1).
+ * Unparseable layers are skipped rather than guessed.
+ */
+function parseShadows(value) {
+  if (!value || value === "none") return [];
+  const out = [];
+  for (const layer of splitTopLevel(value, ",")) {
+    let color = null;
+    const lengths = [];
+    let inset = false;
+    for (const tok of words(layer)) {
+      const lower = tok.toLowerCase();
+      if (lower === "inset") {
+        inset = true;
+        continue;
+      }
+      const c = parseColor(tok, true);
+      if (c) {
+        color = c;
+        continue;
+      }
+      const n = parseFloat(tok);
+      if (Number.isFinite(n)) lengths.push(n);
+    }
+    if (!color || lengths.length < 2) continue;
+    const [x = 0, y = 0, blur = 0, spread = 0] = lengths;
+    out.push({
+      x: round2(x),
+      y: round2(y),
+      blur: round2(Math.max(0, blur)),
+      spread: round2(spread),
+      color: hexWithAlpha(color),
+      ...(inset ? { inset: true } : {}),
+    });
+  }
+  return out;
+}
+
+/** Direction part of `linear-gradient(...)` -> CSS angle in degrees, or null. */
+function gradientAngle(dir, width, height) {
+  const d = dir.trim().toLowerCase();
+  const deg = /^(-?[\d.]+)deg$/.exec(d);
+  if (deg) return Number(deg[1]);
+  const to = /^to\s+(.+)$/.exec(d);
+  if (!to) return null;
+  const sides = to[1].split(/\s+/).filter(Boolean);
+  if (sides.length === 1) {
+    const single = { top: 0, right: 90, bottom: 180, left: 270 }[sides[0]];
+    return single === undefined ? null : single;
+  }
+  if (sides.length !== 2) return null;
+  const has = (s) => sides.includes(s);
+  if (has("top") && has("right")) return (Math.atan2(height, width) * 180) / Math.PI;
+  if (has("bottom") && has("right")) return 180 - (Math.atan2(height, width) * 180) / Math.PI;
+  if (has("bottom") && has("left")) return 180 + (Math.atan2(height, width) * 180) / Math.PI;
+  if (has("top") && has("left")) return 360 - (Math.atan2(height, width) * 180) / Math.PI;
+  return null;
+}
+
+/**
+ * First `linear-gradient(...)` layer of computed `background-image` ->
+ * `{ angle, stops: [{ color, position }] }` or null.
+ *
+ * Only plain linear gradients are converted; radial/conic/repeating gradients
+ * and gradients with non-colour tokens are skipped rather than approximated.
+ * Stop colours keep their alpha in an 8-digit hex (`#rrggbbaa`), which is how
+ * Figma gradient stops carry transparency.
+ */
+function parseLinearGradient(value, width, height) {
+  if (!value || value === "none") return null;
+  const layer = splitTopLevel(value, ",").find((l) => /^linear-gradient\(/i.test(l));
+  if (!layer) return null;
+  const open = layer.indexOf("(");
+  if (!layer.endsWith(")")) return null;
+  const inner = layer.slice(open + 1, -1);
+  const parts = splitTopLevel(inner, ",");
+  if (parts.length < 2) return null;
+
+  let angle = 180;
+  let stopParts = parts;
+  const first = parts[0].trim().toLowerCase();
+  if (first.startsWith("to ") || first.endsWith("deg")) {
+    const a = gradientAngle(first, width, height);
+    if (a === null) return null;
+    angle = a;
+    stopParts = parts.slice(1);
+  }
+
+  // CSS gradient line length for this box; px stop positions are measured from
+  // its start (before the centre projection).
+  const rad = (angle * Math.PI) / 180;
+  const lineLen = Math.max(
+    Math.abs(width * Math.sin(rad)) + Math.abs(height * Math.cos(rad)),
+    1e-3
+  );
+
+  const raw = [];
+  for (const part of stopParts) {
+    const toks = words(part);
+    if (toks.length === 0) continue;
+    const c = parseColor(toks[0], true);
+    if (!c) return null; // colour hint or unsupported colour syntax: skip layer
+    const positions = [];
+    for (const tok of toks.slice(1)) {
+      if (tok.endsWith("%")) {
+        const n = parseFloat(tok);
+        if (Number.isFinite(n)) positions.push(n / 100);
+      } else if (tok.endsWith("px")) {
+        const n = parseFloat(tok);
+        if (Number.isFinite(n)) positions.push(n / lineLen);
+      } else {
+        return null;
+      }
+    }
+    const color = hexWithAlpha(c);
+    if (positions.length === 0) raw.push({ color, position: null });
+    else for (const p of positions) raw.push({ color, position: p });
+  }
+  if (raw.length < 2) return null;
+
+  // Fill omitted positions the CSS way: first -> 0, last -> 1, gaps evenly.
+  if (raw[0].position === null) raw[0].position = 0;
+  if (raw[raw.length - 1].position === null) raw[raw.length - 1].position = 1;
+  let i = 0;
+  while (i < raw.length) {
+    if (raw[i].position !== null) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < raw.length && raw[j].position === null) j++;
+    const start = raw[i - 1].position;
+    const end = raw[j].position;
+    const n = j - i + 1;
+    for (let k = i; k < j; k++) {
+      raw[k].position = start + ((end - start) * (k - i + 1)) / n;
+    }
+    i = j;
+  }
+  let prev = 0;
+  const stops = raw.map((s) => {
+    const p = Math.max(prev, Math.min(1, s.position));
+    prev = p;
+    return { color: s.color, position: Math.round(p * 10000) / 10000 };
+  });
+  return { angle: round2(angle), stops };
 }
 
 function toHex(r, g, b) {
@@ -287,8 +486,14 @@ function sceneFromElement(root, options = {}) {
     const text = ownText(el, win);
     const border = uniformBorder(style);
     const opacity = style.opacity !== "" ? Number(style.opacity) : 1;
+    const gradient = parseLinearGradient(style.backgroundImage, width, height);
+    const shadows = parseShadows(style.boxShadow);
     const hasBox =
-      bg || radius > 0 || border || style.backgroundImage !== "none";
+      bg ||
+      radius > 0 ||
+      border ||
+      shadows.length > 0 ||
+      style.backgroundImage !== "none";
     // Inline children are folded into `text` above, so they must not also be
     // converted separately (that would emit the same words twice).
     const nonInlineChildren = Array.from(el.children).filter(
@@ -345,6 +550,8 @@ function sceneFromElement(root, options = {}) {
           fill: hexWithAlpha(bg),
           radius,
           ...(border ? { stroke: border.color, strokeWidth: border.width } : {}),
+          ...(gradient ? { gradient } : {}),
+          ...(shadows.length > 0 ? { shadows } : {}),
           ...(opacity < 1 ? { opacity } : {}),
         },
       };
@@ -360,6 +567,8 @@ function sceneFromElement(root, options = {}) {
         fill: hexWithAlpha(bg),
         radius,
         ...(border ? { stroke: border.color, strokeWidth: border.width } : {}),
+        ...(gradient ? { gradient } : {}),
+        ...(shadows.length > 0 ? { shadows } : {}),
         ...(opacity < 1 ? { opacity } : {}),
         children: children.map((c) => shiftInto(c, pos, originX, originY)),
       },
@@ -521,6 +730,10 @@ function sceneFromElement(root, options = {}) {
   }
 
   const rootStyle = win.getComputedStyle(root);
+  const rootWidth = round2(rootRect.width) || 1;
+  const rootHeight = round2(rootRect.height) || 1;
+  const rootGradient = parseLinearGradient(rootStyle.backgroundImage, rootWidth, rootHeight);
+  const rootShadows = parseShadows(rootStyle.boxShadow);
   // The root is the surface being captured; keep white only when it has none.
   const rootFill = hexWithAlpha(parseColor(rootStyle.backgroundColor)) ?? "#ffffff";
   const name = options.name || root.getAttribute?.("data-name") || labelFor(root);
@@ -531,11 +744,13 @@ function sceneFromElement(root, options = {}) {
       {
         frame: {
           name,
-          width: round2(rootRect.width) || 1,
-          height: round2(rootRect.height) || 1,
+          width: rootWidth,
+          height: rootHeight,
           x: 0,
           y: 0,
           fill: rootFill,
+          ...(rootGradient ? { gradient: rootGradient } : {}),
+          ...(rootShadows.length > 0 ? { shadows: rootShadows } : {}),
           children: rootChildren,
         },
       },

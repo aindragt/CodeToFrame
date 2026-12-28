@@ -51,12 +51,25 @@ const PAGE = `<!doctype html>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; padding: 32px; font: 16px/1.5 system-ui, sans-serif; background: #f4f4f7; }
-  .card { width: 420px; padding: 24px; background: #ffffff; border: 2px solid #d64545; border-radius: 14px; }
+  .card { width: 420px; padding: 24px; background: #ffffff; border: 2px solid #d64545; border-radius: 14px; box-shadow: 0 10px 30px -5px rgba(20, 22, 26, 0.3); }
   .title { font-size: 28px; font-weight: 700; color: #14161a; margin: 0 0 8px; }
   .body { font-size: 15px; color: #4a4d55; margin: 0 0 16px; }
   .badge { display: inline-block; padding: 8px 14px; background: #1e6f50; border-radius: 999px; color: #ffffff; font-size: 13px; font-weight: 600; }
   .alpha { width: 120px; height: 40px; background: rgba(30, 111, 80, 0.4); margin-top: 14px; }
   .opac { width: 120px; height: 40px; background: #3b5bdb; opacity: 0.45; margin-top: 10px; }
+  .grad { width: 200px; height: 48px; margin-top: 12px; border-radius: 10px; background-color: #102030; background-image: linear-gradient(135deg, #1e6f50 0%, #3b5bdb 100%); }
+  .pillow { width: 160px; height: 32px; margin-top: 12px; background: #ffffff; border: 1px solid #e2e5ea; box-shadow: 0 8px 24px -4px rgba(0, 0, 0, 0.35); }
+  .swatch-row { display: flex; gap: 12px; margin-top: 14px; }
+  .swatch { width: 120px; height: 64px; border-radius: 8px; }
+  .sw-r { background: linear-gradient(to right, rgb(255, 0, 0) 0%, rgb(0, 0, 255) 100%); }
+  .sw-d { background: linear-gradient(to bottom, rgb(255, 0, 0) 0%, rgb(0, 0, 255) 100%); }
+  .sw-45 { background-color: rgb(255, 255, 255); background-image: linear-gradient(45deg, rgba(0, 0, 255, 0.5) 0%, rgba(0, 0, 255, 0.5) 100%); }
+  .shadowstage { width: 360px; height: 112px; background: #ffffff; margin-top: 14px; border-radius: 8px; }
+  .shadowbox { width: 112px; height: 40px; margin: 36px 0 0 124px; background: #1e6f50; border-radius: 4px; box-shadow: 0 8px 24px -4px rgba(0, 0, 0, 0.35); }
+  .multi { width: 160px; height: 32px; margin-top: 12px; background: #ffffff; border-radius: 6px; box-shadow: 0 2px 4px rgba(0, 0, 0, 0.35), 0 8px 16px rgba(0, 0, 0, 0.2); }
+  .inset { width: 160px; height: 36px; margin-top: 12px; background: #e8edf5; border-radius: 6px; box-shadow: inset 0 3px 8px rgba(0, 0, 0, 0.45); }
+  .fancy { width: 200px; height: 56px; margin-top: 14px; border-radius: 8px; background-color: #112233; background-image: linear-gradient(to bottom right, rgb(255, 0, 0) 0%, rgb(0, 200, 0) 50%, rgb(0, 0, 255) 100%); box-shadow: 0 6px 18px -4px rgba(0, 0, 0, 0.3); }
+  .fancy-label { color: #ffffff; font-size: 14px; font-weight: 700; padding: 10px 14px; display: block; }
 </style></head>
 <body>
   <div class="card" id="card" data-name="Fixture Card">
@@ -65,6 +78,13 @@ const PAGE = `<!doctype html>
     <span class="badge">Beta</span>
     <div class="alpha"></div>
     <div class="opac"></div>
+    <div class="grad"></div>
+    <div class="pillow"></div>
+    <div class="swatch-row"><div class="swatch sw-r" data-name="Swatch Right"></div><div class="swatch sw-d" data-name="Swatch Down"></div><div class="swatch sw-45" data-name="Swatch Translucent"></div></div>
+    <div class="shadowstage" data-name="Shadow Stage"><div class="shadowbox" data-name="Shadow Box"></div></div>
+    <div class="multi" data-name="Multi Shadow"></div>
+    <div class="inset" data-name="Inset Shadow"></div>
+    <div class="fancy" data-name="Gradient Frame"><span class="fancy-label">Fancy</span></div>
   </div>
 </body></html>`;
 
@@ -293,6 +313,108 @@ function assertPayloadFeatures(label, msg) {
       label + ": expected alpha fills near 0.40 and 0.45 in payload, got " + alphaPaints.join(", ")
     );
   }
+
+  // Shadow + gradient fixture: DROP_SHADOW effects and GRADIENT_LINEAR paints
+  // must survive converter -> WASM -> Figma payload.
+  const gradientPaints = nc.flatMap((n) =>
+    (Array.isArray(n.fillPaints) ? n.fillPaints : []).filter((p) => p.type === "GRADIENT_LINEAR")
+  );
+  const gradNode = nc.find((n) => n.name === "div.grad");
+  const gradPaint = gradNode && (gradNode.fillPaints || []).find((p) => p.type === "GRADIENT_LINEAR");
+  if (!gradPaint || gradientPaints.length < 1) {
+    throw new Error(label + ": no GRADIENT_LINEAR paint in payload");
+  }
+  if (gradNode.fillPaints[0]?.type !== "SOLID" || gradNode.fillPaints.length !== 2) {
+    throw new Error(label + ": gradient node should keep solid background under the gradient");
+  }
+  if (!gradPaint.stops || gradPaint.stops.length !== 2 || !gradPaint.transform) {
+    throw new Error(label + ": gradient paint missing stops/transform: " + JSON.stringify(gradPaint));
+  }
+  const gStop0 = gradPaint.stops[0].color;
+  if (Math.abs(gStop0.r - 30 / 255) > 0.01 || Math.abs(gStop0.g - 111 / 255) > 0.01) {
+    throw new Error(label + ": gradient first stop colour wrong: " + JSON.stringify(gStop0));
+  }
+  const gt = gradPaint.transform;
+  if (Math.abs(gt.m00 - 1) < 1e-3 && Math.abs(gt.m11 - 1) < 1e-3) {
+    throw new Error(label + ": 135deg gradient must not have an identity transform");
+  }
+
+  const effects = nc.flatMap((n) => Array.isArray(n.effects) ? n.effects : []);
+  const pillow = nc.find((n) => n.name === "div.pillow");
+  const pillowFx = pillow && (pillow.effects || []);
+  const ps = pillowFx && pillowFx.find((e) => e.type === "DROP_SHADOW");
+  if (!ps) throw new Error(label + ": pillow node has no DROP_SHADOW effect");
+  if (Math.abs(ps.offset.x) > 1e-3 || Math.abs(ps.offset.y - 8) > 1e-3 ||
+      Math.abs(ps.radius - 24) > 1e-3 || Math.abs(ps.spread + 4) > 1e-3 ||
+      Math.abs((ps.color?.a ?? 1) - 0.35) > 0.01) {
+    throw new Error(label + ": pillow shadow fields wrong: " + JSON.stringify(ps));
+  }
+  const cardFx = nc.find((n) => n.name === "Fixture Card");
+  const cardShadow = cardFx && (cardFx.effects || []).find((e) => e.type === "DROP_SHADOW");
+  if (!cardShadow || Math.abs(cardShadow.radius - 30) > 1e-3) {
+    throw new Error(label + ": card FRAME shadow missing: " + JSON.stringify(cardFx?.effects));
+  }
+  const nodeByName = (name) => nc.find((n) => n.name === name);
+  const tOf = (n) => (n?.fillPaints || []).find((p) => p.type === "GRADIENT_LINEAR")?.transform;
+  const swR = tOf(nodeByName("Swatch Right"));
+  const swD = tOf(nodeByName("Swatch Down"));
+  if (!swR || Math.abs(swR.m00 - 1) > 1e-3 || Math.abs(swR.m11 - 1) > 1e-3) {
+    throw new Error(label + ": to-right gradient must have identity transform, got " + JSON.stringify(swR));
+  }
+  if (!swD || Math.abs(swD.m01 - 1) > 1e-3 || Math.abs(swD.m02) > 1e-3) {
+    throw new Error(label + ": to-bottom gradient must map u=y, got " + JSON.stringify(swD));
+  }
+  const sw45 = nodeByName("Swatch Translucent");
+  const sw45paint = (sw45?.fillPaints || []).find((p) => p.type === "GRADIENT_LINEAR");
+  if (!sw45paint || Math.abs((sw45paint.stops?.[0]?.color?.a ?? 1) - 0.5) > 0.01) {
+    throw new Error(label + ": translucent gradient stop alpha lost: " + JSON.stringify(sw45paint?.stops));
+  }
+  if (sw45?.fillPaints?.[0]?.type !== "SOLID" || sw45.fillPaints.length !== 2) {
+    throw new Error(label + ": white background must stay under the translucent gradient");
+  }
+
+  // Multiple shadows, inset shadow, 3-stop corner gradient on a FRAME with shadow.
+  const multi = nodeByName("Multi Shadow");
+  const mfx = multi?.effects || [];
+  if (mfx.length !== 2 || mfx.some((e) => e.type !== "DROP_SHADOW")) {
+    throw new Error(label + ": multi shadow should have 2 DROP_SHADOW effects: " + JSON.stringify(mfx));
+  }
+  if (Math.abs(mfx[0].offset.y - 2) > 1e-3 || Math.abs(mfx[0].radius - 4) > 1e-3 ||
+      Math.abs((mfx[0].color?.a ?? 1) - 0.35) > 0.01 ||
+      Math.abs(mfx[1].offset.y - 8) > 1e-3 || Math.abs(mfx[1].radius - 16) > 1e-3 ||
+      Math.abs((mfx[1].color?.a ?? 1) - 0.2) > 0.01) {
+    throw new Error(label + ": multi shadow fields wrong: " + JSON.stringify(mfx));
+  }
+  const inset = nodeByName("Inset Shadow");
+  const ifx = inset?.effects || [];
+  if (ifx.length !== 1 || ifx[0].type !== "INNER_SHADOW" ||
+      Math.abs(ifx[0].offset.y - 3) > 1e-3 || Math.abs(ifx[0].radius - 8) > 1e-3 ||
+      Math.abs((ifx[0].color?.a ?? 1) - 0.45) > 0.01) {
+    throw new Error(label + ": inset shadow fields wrong: " + JSON.stringify(ifx));
+  }
+  const fancy = nodeByName("Gradient Frame");
+  const fp = fancy && (fancy.fillPaints || []).find((p) => p.type === "GRADIENT_LINEAR");
+  if (fancy?.type !== "FRAME" || fancy.fillPaints?.[0]?.type !== "SOLID" || fancy.fillPaints.length !== 2 ||
+      !fp || fp.stops?.length !== 3) {
+    throw new Error(label + ": corner gradient frame wrong: " + JSON.stringify({ type: fancy?.type, fills: fancy?.fillPaints }));
+  }
+  const fpos = fp.stops.map((s) => s.position);
+  const fcol = fp.stops.map((s) => [s.color.r, s.color.g, s.color.b]);
+  if (Math.abs(fpos[0]) > 1e-3 || Math.abs(fpos[1] - 0.5) > 1e-3 || Math.abs(fpos[2] - 1) > 1e-3 ||
+      Math.abs(fcol[0][0] - 1) > 0.01 || Math.abs(fcol[1][1] - 200 / 255) > 0.01 || Math.abs(fcol[2][2] - 1) > 0.01) {
+    throw new Error(label + ": corner gradient stops wrong: " + JSON.stringify(fp.stops));
+  }
+  const ft = fp.transform;
+  if (!ft || (Math.abs(ft.m00 - 1) < 1e-3 && Math.abs(ft.m11 - 1) < 1e-3)) {
+    throw new Error(label + ": corner gradient must not have identity transform: " + JSON.stringify(ft));
+  }
+  const ffx = fancy.effects || [];
+  if (ffx.length !== 1 || ffx[0].type !== "DROP_SHADOW" || Math.abs(ffx[0].radius - 18) > 1e-3 ||
+      Math.abs(ffx[0].offset.y - 6) > 1e-3 || Math.abs(ffx[0].spread + 4) > 1e-3 ||
+      Math.abs((ffx[0].color?.a ?? 1) - 0.3) > 0.01) {
+    throw new Error(label + ": gradient frame shadow wrong: " + JSON.stringify(ffx));
+  }
+  console.log(`[${label}] gradients=${gradientPaints.length} effects=${effects.length} pillowShadow=${ps.radius}/${ps.spread}/${(ps.color?.a ?? 0).toFixed(2)} multi=${mfx.length} inset=${ifx[0].type} fancyStops=${fp.stops.length}`);
 }
 
 async function main() {

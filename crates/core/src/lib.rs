@@ -22,7 +22,10 @@ pub use kiwi::schema::Schema;
 pub use kiwi::{Codec, Message, Value};
 
 pub use scene::text::TextSpec;
-pub use scene::{Builder, Element, Frame, Guid, Rect, Rgba, Scene, Templates};
+pub use scene::{
+    Builder, Element, Frame, GradientStop, Guid, LinearGradient, Rect, Rgba, Scene, Shadow,
+    Templates,
+};
 
 // `PasteOptions` is declared below in this module.
 

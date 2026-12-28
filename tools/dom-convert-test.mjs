@@ -35,6 +35,10 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
   <div id="wrap" style="width: 300px;">
     <p class="prose">Plain wrapper child text</p>
   </div>
+  <div id="grad" style="width: 200px; height: 80px; background-color: rgb(255, 0, 0); background-image: linear-gradient(135deg, rgba(255, 0, 0, 0.5) 10%, #00ff00 50%, blue); box-shadow: rgba(0, 0, 0, 0.1) 0px 4px 6px -1px, rgba(0, 0, 0, 0.05) 0px 2px 4px 0px inset;"></div>
+  <div id="gradcorner" style="width: 200px; height: 100px; background-image: linear-gradient(to bottom right, red, blue 75%, green);"></div>
+  <div id="graddefault" style="width: 100px; height: 50px; background-image: linear-gradient(to bottom, red 0%, blue 100%);"></div>
+  <div id="radial" style="width: 100px; height: 40px; background-image: radial-gradient(red, blue);"></div>
   </div>
 </body></html>`;
 
@@ -123,6 +127,10 @@ try {
       mixed: grab("#mixed"),
       tree: grab("#root"),
       wrap: grab("#wrap"),
+      grad: grab("#grad"),
+      gradcorner: grab("#gradcorner"),
+      graddefault: grab("#graddefault"),
+      radial: grab("#radial"),
       all: texts,
     };
   })()`);
@@ -173,7 +181,36 @@ try {
       `text baseline must be measured ascent, got ${JSON.stringify(t.baseline)}`);
   }
 
-  console.log("PASS dom-convert-test: inline text kept once, nested list kept, badge centered, baseline measured");
+  // Shadow + linear gradient: CSS values become scene fields the engine turns
+  // into DROP_SHADOW effects and GRADIENT_LINEAR paints.
+  // grab() makes the element the root frame, so its own box styles live there.
+  const grad = results.grad.elements[0].frame;
+  assert(grad.fill === "#ff0000", `solid fill under gradient lost: ${grad.fill}`);
+  assert(grad.gradient && grad.gradient.angle === 135, `gradient angle wrong: ${JSON.stringify(grad.gradient)}`);
+  assert(grad.gradient.stops.length === 3, `gradient stops: ${JSON.stringify(grad.gradient.stops)}`);
+  assert(grad.gradient.stops[0].color === "#ff000080" && grad.gradient.stops[0].position === 0.1, `stop 0: ${JSON.stringify(grad.gradient.stops[0])}`);
+  assert(grad.gradient.stops[1].color === "#00ff00" && grad.gradient.stops[1].position === 0.5, `stop 1: ${JSON.stringify(grad.gradient.stops[1])}`);
+  assert(grad.gradient.stops[2].position === 1, `stop 2: ${JSON.stringify(grad.gradient.stops[2])}`);
+  assert(grad.shadows.length === 2, `shadows: ${JSON.stringify(grad.shadows)}`);
+  const [s0, s1] = grad.shadows;
+  assert(s0.x === 0 && s0.y === 4 && s0.blur === 6 && s0.spread === -1 && s0.color === "#0000001a" && !s0.inset, `shadow 0: ${JSON.stringify(s0)}`);
+  assert(s1.x === 0 && s1.y === 2 && s1.blur === 4 && s1.spread === 0 && s1.inset === true, `shadow 1: ${JSON.stringify(s1)}`);
+
+  const gc = results.gradcorner.elements[0].frame;
+  assert(gc.gradient && Math.abs(gc.gradient.angle - (180 - Math.atan2(100, 200) * 180 / Math.PI)) < 0.02,
+    `corner gradient angle: ${JSON.stringify(gc.gradient)}`);
+  assert(gc.gradient.stops.length === 3 && gc.gradient.stops[1].position === 0.75, `corner stops: ${JSON.stringify(gc.gradient.stops)}`);
+
+  // Chrome serialises `to bottom` as a gradient with no direction token; it
+  // must parse as the 180deg default rather than being mistaken for a stop.
+  const gd = results.graddefault.elements[0].frame;
+  assert(gd.gradient && gd.gradient.angle === 180 && gd.gradient.stops.length === 2,
+    `default-direction gradient: ${JSON.stringify(gd.gradient)}`);
+
+  const radial = results.radial.elements[0].frame;
+  assert(!radial.gradient && !radial.shadows, `radial gradient must be skipped, got ${JSON.stringify(radial)}`);
+
+  console.log("PASS dom-convert-test: inline text kept once, nested list kept, badge centered, baseline measured, shadows + linear gradients parsed");
   code = 0;
 } catch (e) {
   console.error("FAIL:", e.message);
