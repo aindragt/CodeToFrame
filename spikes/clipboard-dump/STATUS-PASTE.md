@@ -144,3 +144,65 @@ dokumen itu dibungkus jadi halaman di dalam halaman.
 Skrip otomasi mengendalikan Figma lewat keyboard dan mouse, dan hanya boleh jalan
 kalau pengguna memberi izin saat itu juga. Bersihkan hasil percobaan dengan
 `tools/figma-undo.ps1` (Ctrl+Z berulang) setelah selesai.
+
+## 2026-13:28 - Pengukuran penempatan teks (baseline + pusat badge)
+
+- Sebab geser lama: rect Range adalah content area font (sudah termasuk half-leading),
+  lalu converter menambah +1 dan mesin menambah half-leading lagi. Baseline lama
+  ~1-2px lebih turun dari browser.
+- Perbaikan: TextSpec.baseline eksplisit (dari canvas ontBoundingBoxAscent), node
+  y = top rect Range tanpa +1; 	extOrigin memilih rect teratas (bukan min-left).
+- Ukur tinta glyph di screenshot Figma (scale 1.7738) vs screenshot browser 4x,
+  dalam koordinat relatif kartu (420x194.5):
+  - Judul CodeToFrame: baseline bawah tinta Figma 56.09 vs browser 56.25 (selisih -0.16px).
+  - Body baris 1 top tinta 79.77 vs 80.0 (-0.23px); baris 2 top 102.32 vs 102.75 (-0.43px).
+  - Left tinta judul 26.21 vs 25.0 (+1.2px karena side bearing Inter Bold vs Segoe UI).
+  - Badge Extension: baseline bawah tinta 22.57 vs 23.25 rel badge, dan lebar tinta
+    Inter 59.2 vs 54.5 membuat label tidak simetris di pil (lebar pil dari browser).
+- Perbaikan label rapat: teks 1 baris dengan padding kiri/kanan sama dan contentWidth
+  ~ lebar teks dirata tengah (lign=center, width=contentWidth). Offset rata tengah
+  di 	ext.rs tidak lagi di-clamp .max(0.0). Hasil glyph di clipboard:
+  Extension firstGlyphX=-2.60, glyph span rel badge 11.40..73.31, pusat=42.35 (pusat pil 42.355).
+- Insiden kanvas: epaste-and-copy.ps1 menekan Ctrl+V saat clipboard masih berisi
+  hasil Ctrl+A skrip pengukur node -> sejumlah frame besar ikut terduplikat di file PBL.
+  Dibiarkan (tidak dihapus) sesuai aturan pengguna.
+
+## Pembersihan duplikat insiden & paste konfirmasi (lanjutan)
+
+- File PBL (Page 1) berhasil dikembalikan ke jumlah node persis sebelum insiden: 3794
+  (dari 7593), diverifikasi lewat Ctrl+A/Ctrl+C dan kiwi decode (count-nodes.mjs).
+- Cara pembersihan: 43 anak langsung asli Page 1 (ord position !..K, terakhir ID 5447:16,
+  total subtree 3789 node) dipertahankan utuh; tepat 44 anak langsung duplikat sesudahnya
+  (ID 5447:22 s/d 5447:3812, total subtree 3799 node) dihapus berdasarkan ID persis lewat
+  plugin development sekali jalan (bukan Undo berantai, karena Undo Figma tertahan di
+  history non-node dengan delta=0). Internal Only Canvas (variabel warna) tidak disentuh.
+- Enam frame Test Card asli (5442:266, 5442:271, 5443:280, 5446:2, 5447:10, 5447:16)
+  tetap ada di koordinat semula. Tab UAS - Indra Pramudya tidak disentuh.
+- Plugin sementara "CTF Cleanup Once" sudah dihapus dari daftar Development plugin
+  Figma; plugin pengguna (SP-01, SP-05) tetap utuh.
+- Paste konfirmasi payload Chrome terbaru (extension-clipboard.html, Extension align=CENTER
+  x=14 w=56.71 y=8.8): Ctrl+V satu kali menambah tepat +5 node (3794 -> 3799), tanpa
+  duplikasi kanvas. Penyebab insiden sebelumnya adalah clipboard berisi hasil Ctrl+A/C
+  skrip pengukur dan seleksi frame yang tidak dilepas.
+- Pengukuran tinta Figma (zoom screenshot confirm-paste-zoomed.png, scale ~2.04) vs
+  browser 4x (relatif kartu/pill, satuan CSS px):
+  - Center label Extension di pill: centerX label 42.15 = pillCenterX 42.15 (offset 0.00px).
+  - Baseline bawah tinta label badge rel pill: Figma 23.04 vs browser 23.25 (selisih -0.21px).
+  - Body baris 1 -> baris 2 spacing: 22.54px (top tinta 79.46 -> 102.00).
+## 2026-12-28 - Verifikasi fixture v0.1.0 (border FRAME, alpha, opacity, inline text)
+
+- Payload dihasilkan jalur asli ekstensi unpacked (popup click -> content.js -> WASM
+  -> clipboard) lalu di-paste satu kali ke PBL (Page 1, node baseline 3799).
+- Kartu Fixture Card berupa FRAME dengan strokePaints #d64545 dan strokeWeight 1.6
+  (hasil snap Chrome dari border CSS 2px pada DPI 125%: 2 / 1.25 = 1.6). Border
+  tergambar di Figma: scan piksel menemukan baris (214,69,69) = #d64545 di tepi kartu.
+- Bug alpha ganda ditemukan & diperbaiki sebelum rilis: Rgba::to_paint mengisi
+  color.a = alpha DAN opacity = alpha, padahal payload Figma asli selalu memakai
+  color.a = 1 dengan alpha di paint.opacity dan authoredColor.c3. Akibatnya 0.4
+  menjadi 0.16. Setelah color.a dipaksa 1.0, pengukuran piksel di Figma (rata-rata
+  kotak 25x25) cocok persis dengan komposisi browser di atas putih:
+  - rgba(...,0.4) -> Figma RGB (165,197,185), ekspektasi (165,197,185).
+  - opacity:0.45  -> Figma RGB (167,181,239), ekspektasi (167,181,239).
+- Inline <b> dan <a> tampil utuh sebagai satu blok teks tanpa pengulangan kata.
+- Layer uji body fixture (id 5449:3830) dihapus lewat plugin guard-ID dan plugin
+  sementara dihapus dari daftar Development. Node Page 1 kembali persis 3799.

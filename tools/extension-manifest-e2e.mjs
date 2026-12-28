@@ -1,0 +1,476 @@
+// End-to-end test of the real unpacked extension in Chrome:
+// - loaded via CDP Extensions.loadUnpacked (same mechanism as "Load unpacked")
+// - verifies nothing is auto-injected on page load (no <all_urls> content_scripts)
+// - triggers capture with a real OS-level Ctrl+Shift+E key press (chrome.commands
+//   -> activeTab grant -> chrome.scripting injection -> content script -> WASM
+//   -> Windows clipboard)
+// - also tests the real popup.html button click path
+// - decodes the Windows clipboard payload and checks borders, alpha/opacity and
+//   inline text. Never touches a user's Chrome profile or Figma.
+//
+// Usage: node tools/extension-manifest-e2e.mjs [--chromium <path>] [--save-clip <file.html>]
+
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import os from "node:os";
+import { spawn, execFileSync } from "node:child_process";
+import kiwi from "kiwi-schema";
+import zlib from "node:zlib";
+
+const args = process.argv.slice(2);
+const chromiumArg = args.indexOf("--chromium");
+const CHROME =
+  chromiumArg >= 0
+    ? args[chromiumArg + 1]
+    : process.env.CODEFRAME_CHROME ||
+      "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+const saveArg = args.indexOf("--save-clip");
+const SAVE_CLIP = saveArg >= 0 ? args[saveArg + 1] : null;
+
+const CDP_PORT = 9335;
+const HTTP_PORT = 8793;
+const EXT_DIR = path.resolve("extension");
+const CLIP_OUT = path.join(os.tmpdir(), `ctfc-e2e-clip-${Date.now()}.html`);
+
+if (!fs.existsSync(CHROME)) {
+  console.error("chrome not found:", CHROME);
+  process.exit(1);
+}
+for (const f of ["manifest.json", "content.js", "codeframe_core.wasm"]) {
+  if (!fs.existsSync(path.join(EXT_DIR, f))) {
+    console.error("missing extension/" + f + " — run node tools/build-extension.mjs first");
+    process.exit(1);
+  }
+}
+
+const PAGE = `<!doctype html>
+<html><head><meta charset="utf-8"><title>CodeToFrame release fixture</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 32px; font: 16px/1.5 system-ui, sans-serif; background: #f4f4f7; }
+  .card { width: 420px; padding: 24px; background: #ffffff; border: 2px solid #d64545; border-radius: 14px; }
+  .title { font-size: 28px; font-weight: 700; color: #14161a; margin: 0 0 8px; }
+  .body { font-size: 15px; color: #4a4d55; margin: 0 0 16px; }
+  .badge { display: inline-block; padding: 8px 14px; background: #1e6f50; border-radius: 999px; color: #ffffff; font-size: 13px; font-weight: 600; }
+  .alpha { width: 120px; height: 40px; background: rgba(30, 111, 80, 0.4); margin-top: 14px; }
+  .opac { width: 120px; height: 40px; background: #3b5bdb; opacity: 0.45; margin-top: 10px; }
+</style></head>
+<body>
+  <div class="card" id="card" data-name="Fixture Card">
+    <h1 class="title">Release Fixture</h1>
+    <p class="body">Plain start with <b>bold words</b> and <a href="/other">link words</a> kept together.</p>
+    <span class="badge">Beta</span>
+    <div class="alpha"></div>
+    <div class="opac"></div>
+  </div>
+</body></html>`;
+
+const server = http.createServer((req, res) => {
+  const url = (req.url ?? "/").split("?")[0];
+  if (url === "/") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(PAGE);
+    return;
+  }
+  res.writeHead(404);
+  res.end("not found");
+});
+
+const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "ctfc-e2e-prof-"));
+let chrome = null;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function cleanup(code) {
+  if (chrome?.pid) {
+    try { execFileSync("taskkill", ["/PID", String(chrome.pid), "/T", "/F"], { stdio: "ignore" }); } catch {}
+  }
+  try { server.close(); } catch {}
+  setTimeout(() => {
+    try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(CLIP_OUT, { force: true }); } catch {}
+    process.exit(code);
+  }, 800);
+}
+
+async function waitFor(fn, label, tries = 80, gap = 250) {
+  for (let i = 0; i < tries; i++) {
+    const value = await fn().catch(() => null);
+    if (value) return value;
+    await sleep(gap);
+  }
+  throw new Error("timed out waiting for " + label);
+}
+
+class Cdp {
+  constructor(wsUrl, onEvent) {
+    this.ws = new WebSocket(wsUrl);
+    this.id = 0;
+    this.pending = new Map();
+    this.onEvent = onEvent;
+    this.ready = new Promise((res, rej) => {
+      this.ws.onopen = res;
+      this.ws.onerror = rej;
+    });
+    this.ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) reject(new Error(JSON.stringify(msg.error)));
+        else resolve(msg.result);
+      } else if (msg.method && this.onEvent) {
+        this.onEvent(msg.method, msg.params);
+      }
+    };
+  }
+  async send(method, params = {}) {
+    await this.ready;
+    const id = ++this.id;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+      setTimeout(() => {
+        if (this.pending.has(id)) {
+          this.pending.delete(id);
+          reject(new Error("timeout: " + method));
+        }
+      }, 30000);
+    });
+  }
+  async eval(expression) {
+    const result = await this.send("Runtime.evaluate", {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (result.exceptionDetails) {
+      throw new Error(
+        result.exceptionDetails.exception?.description ??
+          JSON.stringify(result.exceptionDetails)
+      );
+    }
+    return result.result.value;
+  }
+  close() {
+    try { this.ws.close(); } catch {}
+  }
+}
+
+function focusChromeWindowAndSendShortcut(chromePid, profileDir) {
+  // Pure-ASCII PowerShell helper: locate this test Chrome's main window (matched
+  // by its unique --user-data-dir on the command line), attach input threads to
+  // pass Windows' foreground lock, verify focus, then press Ctrl+Shift+E.
+  const ps1 = path.join(os.tmpdir(), `ctfc-key-${Date.now()}.ps1`);
+  const safeProfile = profileDir.replace(/'/g, "''");
+  const script = `
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class WK {
+    [DllImport("user32.dll", SetLastError=true)] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
+}
+"@
+$h = [IntPtr]::Zero
+$procs = Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${safeProfile}*' }
+foreach ($p in $procs) {
+    $gp = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue
+    if ($gp -and $gp.MainWindowHandle -ne 0) { $h = $gp.MainWindowHandle }
+}
+if ($h -eq [IntPtr]::Zero) { throw "main Chrome window not found for test profile" }
+$curTid = [WK]::GetCurrentThreadId()
+$pidDummy = 0
+$ok = $false
+for ($attempt = 0; $attempt -lt 6 -and -not $ok; $attempt++) {
+    $fg = [WK]::GetForegroundWindow()
+    $fgTid = [WK]::GetWindowThreadProcessId($fg, [ref]$pidDummy)
+    $tgTid = [WK]::GetWindowThreadProcessId($h, [ref]$pidDummy)
+    [void][WK]::AttachThreadInput($curTid, $fgTid, $true)
+    [void][WK]::AttachThreadInput($curTid, $tgTid, $true)
+    [void][WK]::SetForegroundWindow($h)
+    Start-Sleep -Milliseconds 450
+    $ok = ([WK]::GetForegroundWindow() -eq $h)
+    [void][WK]::AttachThreadInput($curTid, $fgTid, $false)
+    [void][WK]::AttachThreadInput($curTid, $tgTid, $false)
+    if (-not $ok) { Start-Sleep -Milliseconds 400 }
+}
+if (-not $ok) { throw "Chrome window still not foreground after retries" }
+[WK]::keybd_event(0x11, 0x1D, 0, [IntPtr]::Zero)
+Start-Sleep -Milliseconds 60
+[WK]::keybd_event(0x10, 0x2A, 0, [IntPtr]::Zero)
+Start-Sleep -Milliseconds 60
+[WK]::keybd_event(0x45, 0x12, 0, [IntPtr]::Zero)
+Start-Sleep -Milliseconds 80
+[WK]::keybd_event(0x45, 0x12, 2, [IntPtr]::Zero)
+[WK]::keybd_event(0x10, 0x2A, 2, [IntPtr]::Zero)
+[WK]::keybd_event(0x11, 0x1D, 2, [IntPtr]::Zero)
+`;
+  fs.writeFileSync(ps1, script, "ascii");
+  try {
+    execFileSync("powershell", ["-ExecutionPolicy", "Bypass", "-File", ps1], { stdio: "pipe" });
+  } finally {
+    try { fs.rmSync(ps1, { force: true }); } catch {}
+  }
+}
+
+function clearClipboard() {
+  execFileSync(
+    "powershell",
+    ["-STA", "-Command", "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::Clear()"],
+    { stdio: "ignore" }
+  );
+}
+
+function readClipboardHtml() {
+  execFileSync(
+    "powershell",
+    ["-STA", "-ExecutionPolicy", "Bypass", "-File", "tools\\read-clipboard.ps1", "-Out", CLIP_OUT],
+    { encoding: "utf8" }
+  );
+  return fs.readFileSync(CLIP_OUT, "utf8");
+}
+
+function decodePayload(htmlText) {
+  const unesc = (s) =>
+    s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+  const mBuf = /data-buffer="([\s\S]*?)"/.exec(htmlText);
+  const inner = mBuf ? unesc(mBuf[1]) : htmlText;
+  const m = /<!--\(figma\)([\s\S]*?)\(\/figma\)-->/.exec(inner);
+  if (!m) throw new Error("no (figma) marker in clipboard HTML");
+  const raw = Buffer.from(m[1].trim(), "base64");
+  const l0 = raw.readUInt32LE(12);
+  const c = kiwi.compileSchema(
+    kiwi.decodeBinarySchema(zlib.inflateRawSync(raw.subarray(16, 16 + l0)))
+  );
+  const l1 = raw.readUInt32LE(16 + l0);
+  const chunk = raw.subarray(20 + l0, 20 + l0 + l1);
+  let data;
+  try { data = zlib.zstdDecompressSync(chunk); } catch { data = zlib.inflateRawSync(chunk); }
+  return c.decodeMessage(data);
+}
+
+function assertPayloadFeatures(label, msg) {
+  const nc = msg.nodeChanges || [];
+  const textChars = nc
+    .filter((n) => n.type === "TEXT")
+    .map((n) => n.textData?.characters ?? "");
+  const strokeCount = nc.filter(
+    (n) => Array.isArray(n.strokePaints) && n.strokePaints.length > 0
+  ).length;
+  const alphaPaints = [];
+  for (const n of nc) {
+    const nodeOp = n.opacity ?? 1;
+    if (nodeOp < 0.99) alphaPaints.push(nodeOp);
+    const paints = Array.isArray(n.fillPaints) ? n.fillPaints : [];
+    for (const p of paints) {
+      const op = p.opacity ?? 1;
+      const colA = p.color?.a ?? 1;
+      if (op < 0.99 || colA < 0.99) alphaPaints.push(op * colA);
+    }
+  }
+
+  console.log(`[${label}] nodeChanges=${nc.length} textNodes=${textChars.length} strokeNodes=${strokeCount} alphaFills=${alphaPaints.length}`);
+  console.log(`[${label}] alpha values: ${alphaPaints.map((v) => v.toFixed(3)).join(", ")}`);
+
+  const allText = textChars.join(" | ");
+  if (!allText.includes("bold words") || !allText.includes("link words")) {
+    throw new Error(label + ": inline text missing from payload: " + allText);
+  }
+  if (strokeCount === 0) {
+    throw new Error(label + ": no node with strokePaints in payload (border lost)");
+  }
+  const hasAlpha40 = alphaPaints.some((v) => Math.abs(v - 0.4) < 0.02);
+  const hasAlpha45 = alphaPaints.some((v) => Math.abs(v - 0.45) < 0.02);
+  if (alphaPaints.length < 2 || !hasAlpha40 || !hasAlpha45) {
+    throw new Error(
+      label + ": expected alpha fills near 0.40 and 0.45 in payload, got " + alphaPaints.join(", ")
+    );
+  }
+}
+
+async function main() {
+  await new Promise((r) => server.listen(HTTP_PORT, "127.0.0.1", r));
+  const pageUrl = `http://127.0.0.1:${HTTP_PORT}/`;
+
+  chrome = spawn(
+    CHROME,
+    [
+      `--remote-debugging-port=${CDP_PORT}`,
+      `--user-data-dir=${userDataDir}`,
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-features=ChromeWhatsNewUI",
+      pageUrl,
+    ],
+    { stdio: "ignore" }
+  );
+
+  const version = await waitFor(async () => {
+    const res = await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`);
+    return res.ok ? res.json() : null;
+  }, "CDP");
+  console.log("browser        :", version.Browser);
+
+  const browser = new Cdp(version.webSocketDebuggerUrl);
+  const loaded = await browser.send("Extensions.loadUnpacked", { path: EXT_DIR });
+  const extId = loaded.id;
+  console.log("extension id   :", extId);
+
+  const listTargets = async () =>
+    (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
+
+  const swTarget = await waitFor(async () => {
+    const l = await listTargets();
+    return l.find((t) => t.type === "service_worker" && t.url.includes(extId));
+  }, "service worker");
+  const swLogs = [];
+  const sw = new Cdp(swTarget.webSocketDebuggerUrl, (method, params) => {
+    if (method === "Runtime.consoleAPICalled" && params.type === "error") {
+      const text = params.args.map((a) => a.value ?? a.description ?? "").join(" ");
+      swLogs.push(text);
+      console.error("[service worker console.error]", text);
+    } else if (method === "Runtime.exceptionThrown") {
+      swLogs.push(params.exceptionDetails?.exception?.description ?? "exception");
+      console.error("[service worker exception]", swLogs[swLogs.length - 1]);
+    }
+  });
+  await sw.send("Runtime.enable");
+
+  const manifestInfo = JSON.parse(
+    await sw.eval(`JSON.stringify((() => {
+      const m = chrome.runtime.getManifest();
+      return {
+        permissions: m.permissions,
+        host_permissions: m.host_permissions ?? null,
+        content_scripts: m.content_scripts ?? null,
+        icons: m.icons ?? null,
+      };
+    })())`)
+  );
+  console.log("manifest       :", JSON.stringify(manifestInfo));
+  if (manifestInfo.host_permissions || manifestInfo.content_scripts) {
+    throw new Error("manifest still declares host_permissions or static content_scripts");
+  }
+  if (manifestInfo.permissions.includes("tabs")) {
+    throw new Error("manifest should not request broad 'tabs' permission");
+  }
+
+  const pageTarget = await waitFor(async () => {
+    const l = await listTargets();
+    return l.find((t) => t.type === "page" && t.url.startsWith(pageUrl));
+  }, "page target");
+
+  const pageCdp = new Cdp(pageTarget.webSocketDebuggerUrl);
+  await pageCdp.send("Page.enable");
+  await pageCdp.send("Runtime.enable");
+  await pageCdp.send("Page.bringToFront");
+  await sleep(500);
+
+  // Prove no content script is injected automatically on page load.
+  const tabId = await sw.eval(
+    `(async () => { const [t] = await chrome.tabs.query({ currentWindow: true, active: true }); return t.id; })()`
+  );
+  const beforePing = await sw.eval(
+    `(async () => { try { await chrome.tabs.sendMessage(${tabId}, { type: "codetoframe-ping" }); return "injected"; } catch (e) { return "not-injected"; } })()`
+  );
+  console.log("before capture :", beforePing);
+  if (beforePing !== "not-injected") {
+    throw new Error("content script was already injected before user invoked capture");
+  }
+
+  const commands = await sw.eval(`chrome.commands.getAll()`);
+  const cmd = commands.find((c) => c.name === "capture-page");
+  console.log("command        :", JSON.stringify(cmd));
+  if (!cmd || !cmd.shortcut) {
+    throw new Error("capture-page command shortcut not registered");
+  }
+
+  // Test 1: real OS-level Ctrl+Shift+E -> chrome.commands -> activeTab -> inject -> capture.
+  await sw.eval(`(async () => {
+    const w = await chrome.windows.getCurrent();
+    await chrome.windows.update(w.id, { focused: true });
+    return true;
+  })()`);
+  await pageCdp.send("Page.bringToFront");
+  await sleep(600);
+  clearClipboard();
+  focusChromeWindowAndSendShortcut(chrome.pid, userDataDir);
+
+  const toast = await waitFor(async () => {
+    const text = await pageCdp.eval(`(() => {
+      const host = document.querySelector('div[style*="2147483647"]');
+      return host ? host.textContent : "";
+    })()`);
+    return text || null;
+  }, "capture toast on page", 40, 250);
+  console.log("toast (shortcut):", toast);
+  if (!/elemen siap/.test(toast)) {
+    throw new Error("shortcut capture failed: " + toast);
+  }
+
+  const clip1 = readClipboardHtml();
+  assertPayloadFeatures("shortcut", decodePayload(clip1));
+
+  // Test 2: real popup.html button click path on a background tab (activeTab grant
+  // for this tab is still active from the shortcut invocation above).
+  const popupCreated = await browser.send("Target.createTarget", {
+    url: `chrome-extension://${extId}/popup.html`,
+    background: true,
+  });
+  const popupTarget = await waitFor(async () => {
+    const l = await listTargets();
+    return l.find((t) => t.id === popupCreated.targetId && t.type === "page");
+  }, "popup target");
+  const popCdp = new Cdp(popupTarget.webSocketDebuggerUrl);
+  await popCdp.send("Runtime.enable");
+  // popup.js is loaded as type="module"; retry click until the module's click
+  // listener has attached (clicks on a disabled button are ignored by Chrome).
+  for (let i = 0; i < 30; i++) {
+    const done = await popCdp.eval(`(() => {
+      const el = document.getElementById("status");
+      return !!(el && el.textContent && !el.textContent.includes("mengambil"));
+    })()`);
+    if (done) break;
+    await popCdp.eval(`document.getElementById("capture").click()`);
+    await sleep(500);
+  }
+
+  const statusText = await waitFor(async () => {
+    const s = await popCdp.eval(`(() => {
+      const el = document.getElementById("status");
+      if (!el || el.textContent.includes("mengambil")) return "";
+      return JSON.stringify({ text: el.textContent, bad: el.classList.contains("bad") });
+    })()`);
+    return s ? JSON.parse(s) : null;
+  }, "popup status result", 40, 250);
+  console.log("popup status   :", JSON.stringify(statusText));
+  if (statusText.bad || !statusText.text.includes("Ctrl+V")) {
+    throw new Error("popup capture failed: " + statusText.text);
+  }
+
+  const clip2 = readClipboardHtml();
+  assertPayloadFeatures("popup", decodePayload(clip2));
+
+  if (SAVE_CLIP) {
+    fs.mkdirSync(path.dirname(SAVE_CLIP), { recursive: true });
+    fs.writeFileSync(SAVE_CLIP, clip2);
+    console.log("saved clipboard payload for Figma paste test:", SAVE_CLIP);
+  }
+
+  console.log("\nPASS: unpacked extension -> no auto-injection -> Ctrl+Shift+E + popup click -> Windows clipboard verified");
+  sw.close();
+  pageCdp.close();
+  popCdp.close();
+  browser.close();
+  cleanup(0);
+}
+
+main().catch((e) => {
+  console.error("FAILED:", e.message);
+  cleanup(1);
+});

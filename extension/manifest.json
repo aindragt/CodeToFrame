@@ -3,30 +3,33 @@
   "name": "CodeToFrame",
   "version": "0.1.0",
   "description": "Copy a real webpage and paste it straight onto a Figma canvas. No plugin, no account, no server.",
-  "permissions": ["clipboardWrite", "activeTab", "tabs"],
-  "host_permissions": ["<all_urls>"],
+  "permissions": ["clipboardWrite", "activeTab", "scripting", "contextMenus"],
   "background": {
     "service_worker": "background.js",
     "type": "module"
   },
-  "action": {
-    "default_title": "CodeToFrame: capture page",
-    "default_popup": "popup.html"
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
   },
-  "content_scripts": [
-    {
-      "matches": ["<all_urls>"],
-      "js": ["wasm.js", "dom-to-scene.js", "content.js"],
-      "run_at": "document_idle",
-      "all_frames": false
-    }
-  ],
   "web_accessible_resources": [
     {
       "resources": ["codeframe_core.wasm"],
       "matches": ["<all_urls>"]
     }
   ],
+  "action": {
+    "default_title": "CodeToFrame: capture page",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
   "commands": {
     "capture-page": {
       "suggested_key": {

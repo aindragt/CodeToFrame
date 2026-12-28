@@ -48,6 +48,10 @@ fn alpha_stroke_and_opacity_land_on_the_node() {
     let Some(Value::Array(fp)) = r.get("fillPaints") else { panic!("fillPaints") };
     let Value::Object(paint) = &fp[0] else { panic!("paint obj") };
     assert!((paint.float("opacity").unwrap() - 0.5).abs() < 1e-4, "paint alpha");
+    let Value::Object(col) = paint.get("color").unwrap() else { panic!("paint color") };
+    assert!((col.float("a").unwrap() - 1.0).abs() < 1e-4, "color.a must stay 1 in Figma");
+    let Value::Object(ac) = paint.get("authoredColor").unwrap() else { panic!("authoredColor") };
+    assert!((ac.float("c3").unwrap() - 0.5).abs() < 1e-4, "authoredColor.c3 holds alpha");
 
     let Some(Value::Array(sp)) = r.get("strokePaints") else { panic!("strokePaints") };
     assert_eq!(sp.len(), 1, "border must be emitted");

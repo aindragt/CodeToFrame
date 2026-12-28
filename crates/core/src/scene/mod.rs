@@ -88,12 +88,14 @@ impl Rgba {
 }
 
 fn color_value(c: Rgba) -> Value {
+    // Figma SOLID paints keep color.a = 1 and carry alpha in paint.opacity and
+    // authoredColor.c3. Setting color.a as well would multiply alpha twice.
     Value::Object(
         Message::new()
             .with("r", Value::Float(c.r))
             .with("g", Value::Float(c.g))
             .with("b", Value::Float(c.b))
-            .with("a", Value::Float(c.a)),
+            .with("a", Value::Float(1.0)),
     )
 }
 

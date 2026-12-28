@@ -23,8 +23,8 @@ and the Windows clipboard format. Everything runs locally.
 | Left/center/right text alignment | left verified in Figma by pixel measurement; center offset engine-tested |
 | Baseline placement from measured browser font ascent | proven in Figma (ink within ~0.2-0.4px on title/body) |
 | Page fonts other than Inter (family is always Inter) | not yet |
-| Uniform solid borders (`border: 2px solid ...`), fill alpha, CSS opacity | engine-tested, not yet eyeballed in Figma |
-| Inline words (`<b>`, `<a>`) kept inside paragraph text | tested in Chromium; Figma paste not re-run yet |
+| Uniform solid borders (`border: 2px solid ...`), fill alpha, CSS opacity | proven in Figma (border rendered on a FRAME; alpha/opacity fills match browser RGB) |
+| Inline words (`<b>`, `<a>`) kept inside paragraph text | proven in Figma (single text block, no duplicate words) |
 | Gradients, shadows, images, dashed or per-side borders | not yet |
 
 "Proven" above means it was pasted into Figma Desktop and the node count was
@@ -42,22 +42,43 @@ tools/               measurement harnesses and probes (not shipped)
 fixtures/template/   node attribute templates frozen from a real Figma capture
 ```
 
-## Build
+## Build and test
+
+Requires Rust with the `wasm32-unknown-unknown` target and Node.js 22+.
 
 ```bash
-cargo test -p codeframe-core          # unit + scene tests
-node tools/build-extension.mjs        # build wasm into extension/
+npm run build      # build wasm into extension/codeframe_core.wasm
+npm test           # cargo test + DOM converter checks
+npm run test:e2e   # load extension/ unpacked in a real Chrome, exercise shortcut + popup
 ```
 
-`tools/build-extension.mjs --watch` rebuilds the wasm on save.
+`tools/build-extension.mjs --watch` rebuilds the wasm on save. The e2e harness
+(`tools/extension-manifest-e2e.mjs`) loads the unpacked extension in a temporary
+Chrome profile, verifies the page is not injected before capture, then runs both
+the OS `Ctrl+Shift+E` shortcut and the popup button and decodes the resulting
+Windows clipboard payload.
 
 ## Use the extension
 
-1. `node tools/build-extension.mjs`
+1. `npm run build`
 2. Chrome → `chrome://extensions` → Developer mode → **Load unpacked** →
    select the `extension/` folder
-3. Open any page, press `Ctrl+Shift+E` (or use the popup)
+3. Open any page, press `Ctrl+Shift+E` (or click the toolbar icon and **Capture**)
 4. In Figma: click the canvas, press `Ctrl+V`
+
+### Permissions
+
+- `clipboardWrite` — write the generated `text/html` Figma payload to the clipboard.
+- `activeTab` + `scripting` — inject `content.js` into the active tab **only when
+  you trigger a capture**. The extension declares no static `content_scripts`
+  and no `host_permissions`, so it has no standing access to your pages.
+- `contextMenus` — optional right-click capture entry.
+- `web_accessible_resources` is limited to `codeframe_core.wasm` (needed so the
+  injected script can fetch the module with `fetch(chrome.runtime.getURL(...))`);
+  it does not grant host access.
+
+`extension/codeframe_core.wasm` is a build artifact (gitignored), so build it
+before loading `extension/` from a fresh checkout.
 
 ## Why it is built this way
 
@@ -113,10 +134,9 @@ what has not. Two rules that came out of getting the measurement wrong first:
   differ per side, dashed/dotted borders, gradients, shadows and images are
   not emitted. A rectangle with no CSS border no longer inherits the template
   rectangle's grey border and drop shadow, and a box without a background now
-  gets an empty `fillPaints` (transparent) instead of a white fill. Note the
-  FRAME template has no `strokePaints` field, so a bordered FRAME adds a field
-  the template lacked; that specific case has only been verified in unit tests,
-  not yet in a Figma paste.
+  gets an empty `fillPaints` (transparent) instead of a white fill. Paint alpha
+  is stored in `paint.opacity` and `authoredColor.c3` with `color.a = 1`, matching
+  Figma's own paint encoding (setting both multiplied alpha twice).
 
 - Chrome rewrites the clipboard HTML it is given, so the payload always arrives
   with escaped markers. Figma handles it; anything reading the clipboard as a raw

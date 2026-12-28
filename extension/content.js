@@ -163,6 +163,10 @@
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type === "codetoframe-ping") {
+      sendResponse({ pong: true });
+      return;
+    }
     if (message?.type !== "capture") return;
 
     (async () => {
@@ -183,31 +187,9 @@
     return true;
   });
 
-  // In-page shortcut: works while the user is looking at the page, without
-  // opening the popup. Ctrl+Shift+E is registered in the manifest for the
-  // browser-level shortcut; this covers the case where the page has focus and
-  // the browser shortcut is unset or taken.
-  document.addEventListener(
-    "keydown",
-    (event) => {
-      if (!event.ctrlKey || !event.shiftKey || event.key.toLowerCase() !== "e") {
-        return;
-      }
-      event.preventDefault();
-      (async () => {
-        try {
-          const result = await capture(
-            pickTarget(document.activeElement ?? document.body),
-            undefined
-          );
-          report(result);
-        } catch (e) {
-          reportError(e);
-        }
-      })();
-    },
-    true
-  );
+  // Shortcut Ctrl+Shift+E ditangani satu pintu oleh chrome.commands di
+  // background.js (yang juga menyuntikkan file ini). Tidak ada listener keydown
+  // terpisah di sini supaya satu tombol tidak memicu dua capture berbarengan.
 
   NS.capture = capture;
   NS.pickTarget = pickTarget;

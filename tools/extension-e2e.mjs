@@ -9,11 +9,11 @@
 //   - Figma menerima hasilnya sebagai layer sungguhan
 //
 // TIDAK DIUJI di sini
-//   - injeksi otomatis oleh manifest content_scripts. Chrome yang dijalankan
-//     otomatis tidak mau memuat extension lewat --load-extension pada build ini
-//     (getManifest() mengembalikan content_scripts kosong), jadi skrip yang sama
-//     dimuat manual ke halaman. Load unpacked manual sudah terbukti bekerja;
-//     lihat README.
+//   - injeksi on-demand manifest (activeTab + chrome.scripting) lewat shortcut
+//     Ctrl+Shift+E atau tombol popup. Skrip ini menginjeksi content script secara
+//     manual dengan shim chrome.runtime agar fokus pada pipeline DOM -> WASM ->
+//     clipboard -> paste Figma. Jalur extension asli (manifest, izin, popup,
+//     shortcut, tanpa auto-inject) diuji oleh tools/extension-manifest-e2e.mjs.
 //
 // Semua file diambil dari folder extension/ apa adanya, bukan salinan.
 //
