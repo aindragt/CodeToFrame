@@ -19,13 +19,15 @@ and the Windows clipboard format. Everything runs locally.
 | Bundled Inter weights: Regular, Medium, SemiBold, Bold | proven |
 | Labels inside styled spans/buttons (badges, pills) | proven |
 | Kerning via `GPOS`, CFF/OTF fonts, `.ttc` | not yet |
-| Multi-line text, wrapping, alignment, line-height | not yet |
+| Multi-line wrapping (from browser line breaks, width + line-height) | proven |
+| Left/center/right text alignment | engine-tested, not yet eyeballed in Figma |
 | Page fonts other than Inter (family is always Inter) | not yet |
 | Images, gradients, borders, effects | not yet |
 
-Every "proven" above means it was pasted into Figma Desktop and the node count
-was measured before and after, not that the code looked right. The measurement
-protocol is in `spikes/clipboard-dump/STATUS-PASTE.md`.
+"Proven" above means it was pasted into Figma Desktop and the node count was
+measured before and after — and, since a node-count PASS once hid a missing
+badge label and missing bold, checked against the scene JSON and a screenshot
+as well. The measurement protocol is in `spikes/clipboard-dump/STATUS-PASTE.md`.
 
 ## Layout
 
@@ -91,8 +93,12 @@ what has not. Two rules that came out of getting the measurement wrong first:
 
 - Every text layer uses the bundled Inter faces; the page's `font-family` is not
   matched yet. `font-weight` is mapped to the nearest bundled face (400, 500,
-  600, 700). Each text node is one line, so a wrapped paragraph arrives as a
-  single long line.
+  600, 700).
+- Text wraps when the browser wrapped it into more than one line: the converter
+  sends content width, line-height multiple and alignment, and the engine breaks
+  lines with Inter's advances. Because page fonts are not Inter yet, a line can
+  break one word earlier or later than in the browser. Single-line text is
+  shipped unwrapped. Explicit `<br>` line breaks are flattened to spaces.
 - Boxes carry a fill and corner radius only. Borders, gradients, shadows and
   images are not emitted.
 

@@ -1,13 +1,41 @@
-//! Text layout: one line of real-font glyphs → `derivedTextData`.
+//! Text layout: real-font glyphs → `derivedTextData`.
 //!
 //! Figma does not lay text out on paste — it renders whatever `derivedTextData`
-//! says. So we compute every glyph position, advance and baseline ourselves,
-//! and ship the outlines as blobs.
+//! says. So we compute every line break, glyph position, advance and baseline
+//! ourselves, and ship the outlines as blobs.
+//!
+//! Multi-line shape follows a wrapped text layer copied out of Figma
+//! (`spikes/clipboard-dump/out/20261228-125133`):
+//! - `textData.lines` stays one entry per paragraph, even when it wraps;
+//! - `baselines` gets one entry per visual line, with `firstCharacter` /
+//!   `endCharacter` as character indices, `lineY` growing by `lineHeight`, and
+//!   `position.y` set to that line's baseline;
+//! - the space a line breaks at stays at the end of the previous line;
+//! - glyph `position` is node-local, so x restarts at every line and y is the
+//!   line's baseline;
+//! - `logicalIndexToCharacterOffsetMap` is the pen x within the char's line.
 
 use crate::font::{blob, TrueType};
 use crate::kiwi::{Message, Value};
 use crate::scene::Rgba;
 use crate::Error;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
+}
+
+impl TextAlign {
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "center" => TextAlign::Center,
+            "right" => TextAlign::Right,
+            _ => TextAlign::Left,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct TextSpec {
@@ -17,6 +45,12 @@ pub struct TextSpec {
     pub color: Rgba,
     /// Line height multiple; 1.25 is the convention used in testing.
     pub line_height_multiple: f32,
+    /// Fixed box width. `None` lays each paragraph out on a single line.
+    pub width: Option<f32>,
+    /// Box height as measured by the caller (what Figma puts in `size.y`).
+    /// `None` uses the sum of the line heights.
+    pub box_height: Option<f32>,
+    pub align: TextAlign,
     /// Which face to resolve when the caller passes a family name.
     pub font: FontSource,
 }
@@ -35,6 +69,9 @@ impl TextSpec {
             size: 16.0,
             color: Rgba::BLACK,
             line_height_multiple: 1.25,
+            width: None,
+            box_height: None,
+            align: TextAlign::Left,
             font: FontSource::TrueTypeBytes(font_bytes),
         }
     }
@@ -58,6 +95,22 @@ impl TextSpec {
         self.line_height_multiple = multiple;
         self
     }
+
+    /// Wrap to a fixed box width (in pixels).
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    pub fn box_height(mut self, height: f32) -> Self {
+        self.box_height = Some(height);
+        self
+    }
+
+    pub fn align(mut self, align: TextAlign) -> Self {
+        self.align = align;
+        self
+    }
 }
 
 pub struct Layout {
@@ -69,7 +122,8 @@ pub struct Layout {
     pub derived: Value,
 }
 
-/// Lay out one line of text and append its glyph blobs to the shared pool.
+/// Lay out paragraphs, wrapping to `spec.width` when set, and append glyph
+/// blobs to the shared pool.
 pub fn layout(spec: &TextSpec, blobs: &mut Vec<Vec<u8>>) -> Result<Layout, Error> {
     let FontSource::TrueTypeBytes(bytes) = &spec.font;
     let font = TrueType::parse((**bytes).clone())?;
@@ -85,63 +139,123 @@ pub fn layout(spec: &TextSpec, blobs: &mut Vec<Vec<u8>>) -> Result<Layout, Error
     let line_height = spec.size * spec.line_height_multiple;
     let ascent = (font.ascender as f32 / upm) * spec.size;
     let descent = (-font.descender as f32 / upm) * spec.size;
-    let baseline_y = (line_height - (ascent + descent)) / 2.0 + ascent;
+    let baseline_in_line = (line_height - (ascent + descent)) / 2.0 + ascent;
+
+    // Resolve every character once: glyph id, advance (em and px), and the kern
+    // against the previous character (px). Breaks never kern across lines.
+    let chars: Vec<char> = spec.characters.chars().collect();
+    let n = chars.len();
+    let mut gids: Vec<Option<u16>> = Vec::with_capacity(n);
+    let mut advance: Vec<f32> = Vec::with_capacity(n);
+    let mut advance_em: Vec<f32> = Vec::with_capacity(n);
+    let mut kern: Vec<f32> = Vec::with_capacity(n);
+    for (i, ch) in chars.iter().enumerate() {
+        let gid = if *ch == '\n' { None } else { font.glyph_for_char(*ch) };
+        gids.push(gid);
+        let em = gid.map(|g| font.advance_width(g) / upm).unwrap_or(0.0);
+        advance_em.push(em);
+        advance.push(em * spec.size);
+
+        let prev = if i > 0 { gids[i - 1] } else { None };
+        let k = match (prev, gid) {
+            // Kerning shifts a pair closer or further apart; it does not change
+            // either glyph's own advance. Apply it before placing this glyph so
+            // the outline, its reported position and the pen all agree.
+            (Some(a), Some(b)) if chars[i - 1] != '\n' && *ch != '\n' => {
+                font.kern(a, b).map(|k| k as f32 / upm * spec.size).unwrap_or(0.0)
+            }
+            _ => 0.0,
+        };
+        kern.push(k);
+    }
+
+    let lines = break_lines(&chars, &advance, &kern, spec.width);
+    let line_count = lines.len().max(1) as f32;
+    let content_height = line_count * line_height;
+    let height = spec.box_height.unwrap_or(content_height);
 
     let mut glyphs = Vec::new();
-    let mut logical = Vec::new();
-    let mut missing: Vec<char> = Vec::new();
-    let mut pen_x = 0.0f32;
-    let mut prev_gid: Option<u16> = None;
+    let mut logical = vec![0.0f32; n];
+    let mut baselines = Vec::new();
+    let mut missing: std::collections::BTreeSet<char> = std::collections::BTreeSet::new();
+    let mut widest = 0.0f32;
 
-    for (i, ch) in spec.characters.chars().enumerate() {
-        let Some(gid) = font.glyph_for_char(ch) else {
-            missing.push(ch);
-            logical.push(pen_x);
-            prev_gid = None;
-            continue;
+    for (line_idx, &(start, end)) in lines.iter().enumerate() {
+        let mut pen = 0.0f32;
+        let mut pens: Vec<f32> = Vec::with_capacity(end.saturating_sub(start));
+        for i in start..end {
+            if i > start {
+                pen += kern[i];
+            }
+            pens.push(pen);
+            logical[i] = pen;
+            pen += advance[i];
+        }
+        let line_width = pen;
+
+        // Alignment uses the visible width: the trailing space a wrapped line
+        // ends with must not pull centered text off-center.
+        let mut visible = end;
+        while visible > start && chars[visible - 1].is_whitespace() {
+            visible -= 1;
+        }
+        let visible_width = if visible == end { line_width } else { pens[visible - start] };
+        let box_width = spec.width.unwrap_or(line_width);
+        let offset = match spec.align {
+            TextAlign::Left => 0.0,
+            TextAlign::Center => ((box_width - visible_width) / 2.0).max(0.0),
+            TextAlign::Right => (box_width - visible_width).max(0.0),
         };
+        let line_y = line_idx as f32 * line_height;
+        let baseline_y = line_y + baseline_in_line;
 
-        // Kerning shifts a pair closer or further apart; it does not change either
-        // glyph's own advance. Apply it before placing this glyph so the outline,
-        // its reported position and the pen all agree.
-        if let Some(prev) = prev_gid {
-            if let Some(k) = font.kern(prev, gid) {
-                pen_x += (k as f32 / upm) * spec.size;
+        for i in start..end {
+            let ch = chars[i];
+            let Some(gid) = gids[i] else {
+                if ch != '\n' && !ch.is_whitespace() {
+                    missing.insert(ch);
+                }
+                continue;
+            };
+            if ch == '\n' || ch.is_whitespace() {
+                continue;
             }
-        }
-
-        let advance_em = font.advance_width(gid) / upm;
-
-        if ch != ' ' && !ch.is_whitespace() {
             let contours = font.glyph_contours(gid)?;
-            if !contours.is_empty() {
-                let bytes = blob::encode_glyph(&contours, upm);
-                blobs.push(bytes);
-                glyphs.push(
-                    Message::new()
-                        .with("commandsBlob", Value::Uint((blobs.len() - 1) as u32))
-                        .with("position", crate::scene::vec2(pen_x, baseline_y))
-                        .with("fontSize", Value::Float(spec.size))
-                        .with("firstCharacter", Value::Uint(i as u32))
-                        .with("advance", Value::Float(advance_em))
-                        .with("rotation", Value::Float(0.0)),
-                );
+            if contours.is_empty() {
+                continue;
             }
+            blobs.push(blob::encode_glyph(&contours, upm));
+            glyphs.push(
+                Message::new()
+                    .with("commandsBlob", Value::Uint((blobs.len() - 1) as u32))
+                    .with("position", crate::scene::vec2(offset + pens[i - start], baseline_y))
+                    .with("fontSize", Value::Float(spec.size))
+                    .with("firstCharacter", Value::Uint(i as u32))
+                    .with("advance", Value::Float(advance_em[i]))
+                    .with("rotation", Value::Float(0.0)),
+            );
         }
 
-        logical.push(pen_x);
-        pen_x += advance_em * spec.size;
-        prev_gid = Some(gid);
+        baselines.push(Value::Object(
+            Message::new()
+                .with("position", crate::scene::vec2(offset, baseline_y))
+                .with("width", Value::Float(line_width))
+                .with("lineY", Value::Float(line_y))
+                .with("lineHeight", Value::Float(line_height))
+                .with("lineAscent", Value::Float(ascent))
+                .with("firstCharacter", Value::Uint(start as u32))
+                .with("endCharacter", Value::Uint(end as u32)),
+        ));
+        widest = widest.max(line_width);
     }
 
     if !missing.is_empty() {
-        let list: String = missing.iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        let list: String = missing.iter().collect();
         // Not fatal: Figma will show the rest of the string.
         eprintln!("warning: font has no glyph for: {list}");
     }
 
-    let width = pen_x;
-    let char_count = spec.characters.chars().count();
+    let width = spec.width.unwrap_or(widest);
 
     let font_name = Message::new()
         .with("family", Value::Str(family.clone()))
@@ -163,15 +277,6 @@ pub fn layout(spec: &TextSpec, blobs: &mut Vec<Vec<u8>>) -> Result<Layout, Error
             )]),
         );
 
-    let baseline = Message::new()
-        .with("position", crate::scene::vec2(0.0, baseline_y))
-        .with("width", Value::Float(width))
-        .with("lineY", Value::Float(0.0))
-        .with("lineHeight", Value::Float(line_height))
-        .with("lineAscent", Value::Float(ascent))
-        .with("firstCharacter", Value::Uint(0))
-        .with("endCharacter", Value::Uint(char_count as u32));
-
     let font_meta = Message::new()
         .with("key", Value::Object(font_name.clone()))
         .with(
@@ -184,8 +289,8 @@ pub fn layout(spec: &TextSpec, blobs: &mut Vec<Vec<u8>>) -> Result<Layout, Error
         .with("fontWeight", Value::Int(weight));
 
     let derived = Message::new()
-        .with("layoutSize", crate::scene::vec2(width, line_height))
-        .with("baselines", Value::Array(vec![Value::Object(baseline)]))
+        .with("layoutSize", crate::scene::vec2(width, height))
+        .with("baselines", Value::Array(baselines))
         .with(
             "glyphs",
             Value::Array(glyphs.into_iter().map(Value::Object).collect()),
@@ -203,12 +308,95 @@ pub fn layout(spec: &TextSpec, blobs: &mut Vec<Vec<u8>>) -> Result<Layout, Error
 
     Ok(Layout {
         width,
-        height: line_height,
+        height,
         line_height,
         font_name: Value::Object(font_name),
         text_data: Value::Object(text_data),
         derived: Value::Object(derived),
     })
+}
+
+/// Split characters into visual lines as `[start, end)` ranges.
+///
+/// `width = None` only breaks on explicit newlines. With a width, breaks happen
+/// after spaces and the space stays on the line it ends, which is what Figma's
+/// own wrapped output does. A single word wider than the box is kept whole and
+/// allowed to overflow, matching CSS without `overflow-wrap: break-word`.
+fn break_lines(
+    chars: &[char],
+    advance: &[f32],
+    kern: &[f32],
+    width: Option<f32>,
+) -> Vec<(usize, usize)> {
+    let n = chars.len();
+    if n == 0 {
+        return vec![(0, 0)];
+    }
+
+    let mut lines = Vec::new();
+    let mut para_start = 0usize;
+    loop {
+        let mut para_end = para_start;
+        while para_end < n && chars[para_end] != '\n' {
+            para_end += 1;
+        }
+
+        match width {
+            None => lines.push((para_start, para_end)),
+            Some(limit) => {
+                let mut s = para_start;
+                if s == para_end {
+                    lines.push((s, s)); // empty paragraph / line
+                }
+                while s < para_end {
+                    let mut w = 0.0f32;
+                    let mut i = s;
+                    let mut last_space: Option<usize> = None;
+                    while i < para_end {
+                        let add = advance[i] + if i > s { kern[i] } else { 0.0 };
+                        if i > s && w + add > limit {
+                            break;
+                        }
+                        w += add;
+                        i += 1;
+                        if chars[i - 1] == ' ' {
+                            last_space = Some(i);
+                        }
+                    }
+                    if i >= para_end {
+                        lines.push((s, para_end));
+                        break;
+                    }
+
+                    // chars[i] is the first one that does not fit.
+                    let end = if chars[i] == ' ' {
+                        // A trailing space hangs past the edge, as in Figma's capture.
+                        i + 1
+                    } else if let Some(b) = last_space {
+                        b
+                    } else {
+                        // One word wider than the box: keep it whole.
+                        let mut j = i;
+                        while j < para_end && chars[j] != ' ' {
+                            j += 1;
+                        }
+                        if j < para_end {
+                            j += 1; // take the following space too
+                        }
+                        j
+                    };
+                    lines.push((s, end));
+                    s = end;
+                }
+            }
+        }
+
+        if para_end >= n {
+            break;
+        }
+        para_start = para_end + 1; // skip the newline
+    }
+    lines
 }
 
 fn simplify_style(raw: &str) -> String {

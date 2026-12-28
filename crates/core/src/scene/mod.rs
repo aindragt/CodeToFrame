@@ -19,6 +19,8 @@ pub mod enum_values {
     pub const BLEND_NORMAL: u32 = 1;
     pub const NODE_PHASE_CREATED: u32 = 0;
     pub const TEXT_ALIGN_LEFT: u32 = 0;
+    pub const TEXT_ALIGN_CENTER: u32 = 1;
+    pub const TEXT_ALIGN_RIGHT: u32 = 2;
     pub const TEXT_ALIGN_TOP: u32 = 0;
     pub const TEXT_AUTORESIZE_NONE: u32 = 0;
     pub const LINE_HEIGHT_PIXELS: u32 = 1;
@@ -456,7 +458,14 @@ impl Builder {
             ),
         );
         node.set("fontName", layout.font_name.clone());
-        node.set("textAlignHorizontal", Value::Enum(enum_values::TEXT_ALIGN_LEFT));
+        node.set(
+            "textAlignHorizontal",
+            Value::Enum(match spec.align {
+                text::TextAlign::Left => enum_values::TEXT_ALIGN_LEFT,
+                text::TextAlign::Center => enum_values::TEXT_ALIGN_CENTER,
+                text::TextAlign::Right => enum_values::TEXT_ALIGN_RIGHT,
+            }),
+        );
         node.set("textAlignVertical", Value::Enum(enum_values::TEXT_ALIGN_TOP));
         node.set("textAutoResize", Value::Enum(enum_values::TEXT_AUTORESIZE_NONE));
         node.set("fillPaints", Value::Array(vec![spec.color.to_paint()]));

@@ -267,24 +267,75 @@ function sceneFromElement(root, options = {}) {
   }
 
   /**
+   * Measure how many visual lines the element's own text occupies.
+   *
+   * Counting client rects is not enough: a single line's range can split into
+   * several rects. Grouping by `top` gives the real line count.
+   */
+  function lineBoxes(el) {
+    const range = el.ownerDocument.createRange();
+    range.selectNodeContents(el);
+    const rects = [];
+    for (const r of range.getClientRects()) {
+      if (r.height <= 0 || r.width <= 0) continue;
+      if (!rects.some((o) => Math.abs(o.top - r.top) < 2)) rects.push(r);
+    }
+    if (rects.length === 0) return null;
+    const top = Math.min(...rects.map((r) => r.top));
+    const bottom = Math.max(...rects.map((r) => r.bottom));
+    return { count: rects.length, top, height: bottom - top };
+  }
+
+  /**
    * One TEXT node, measured from the element's first line box.
    *
    * Weight is the computed CSS weight; the engine maps it to one of the bundled
    * Inter faces. Before this was sent, every text came out Regular.
+   *
+   * Width is sent only when the browser actually wrapped the text into more
+   * than one line. A single line stays unbounded, so font differences between
+   * the page and bundled Inter never force a wrap the page does not have.
    */
   function textNode(el, style, characters, win) {
     const origin = textOrigin(el, win);
     const p = at(origin.x, origin.y);
-    return {
+    const size = px(style.fontSize) || 16;
+    const box = el.getBoundingClientRect();
+    const contentWidth =
+      box.width - px(style.paddingLeft) - px(style.paddingRight);
+
+    let lineHeight = 1.2;
+    if (style.lineHeight && style.lineHeight !== "normal") {
+      const lh = px(style.lineHeight);
+      if (lh > 0) lineHeight = Math.round((lh / size) * 1000) / 1000;
+    }
+
+    const align = ["center", "right"].includes(style.textAlign)
+      ? style.textAlign
+      : "left";
+
+    const out = {
       characters,
       x: p.x,
       // The range rect top is the line box top; nudge to the text baseline
       // area so the glyphs land where the browser drew them.
       y: Math.round((p.y + 1) * 100) / 100,
-      size: px(style.fontSize) || 16,
+      size,
       weight: Math.round(px(style.fontWeight)) || 400,
+      lineHeight,
       fill: parseColor(style.color)?.hex ?? "#000000",
     };
+
+    const lines = contentWidth > 0 ? lineBoxes(el) : null;
+    if (lines && lines.count > 1) {
+      out.width = Math.round(contentWidth * 100) / 100;
+      out.height = Math.round(lines.height * 100) / 100;
+      out.align = align;
+      const contentLeft = box.left + px(style.paddingLeft) + win.scrollX;
+      out.x = round2(contentLeft - originX);
+      out.y = round2(lines.top + win.scrollY - originY + 1);
+    }
+    return out;
   }
 
   /**

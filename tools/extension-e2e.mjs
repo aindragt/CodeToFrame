@@ -66,7 +66,7 @@ const PAGE = `<!doctype html>
 <body>
   <div class="card" id="card" data-name="Test Card">
     <h1 class="title">CodeToFrame</h1>
-    <p class="body">Paste this card into Figma as real layers.</p>
+    <p class="body">Paste this card into Figma as real layers, then move every word and shape around the canvas yourself.</p>
     <span class="badge">Extension</span>
   </div>
 </body></html>`;

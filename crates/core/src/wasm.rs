@@ -275,12 +275,25 @@ fn element_from_json(v: &serde_json::Value) -> crate::Result<Element> {
                 .map_err(|e| crate::Error(format!("text `font` is not base64: {e}")))?,
             None => bundled_font(num_field(text, "weight", 400.0).round() as i32).to_vec(),
         };
-        return Ok(Element::Text(
-            TextSpec::new(characters.to_string(), std::sync::Arc::new(font))
-                .at(num_field(text, "x", 0.0), num_field(text, "y", 0.0))
-                .size(num_field(text, "size", 16.0))
-                .color(color_field(text)?.unwrap_or(Rgba::BLACK)),
-        ));
+        let mut spec = TextSpec::new(characters.to_string(), std::sync::Arc::new(font))
+            .at(num_field(text, "x", 0.0), num_field(text, "y", 0.0))
+            .size(num_field(text, "size", 16.0))
+            .color(color_field(text)?.unwrap_or(Rgba::BLACK))
+            .line_height(num_field(text, "lineHeight", 1.25));
+        if let Some(w) = text.get("width").and_then(|w| w.as_f64()) {
+            if w > 0.0 {
+                spec = spec.width(w as f32);
+            }
+        }
+        if let Some(h) = text.get("height").and_then(|h| h.as_f64()) {
+            if h > 0.0 {
+                spec = spec.box_height(h as f32);
+            }
+        }
+        if let Some(align) = text.get("align").and_then(|a| a.as_str()) {
+            spec = spec.align(crate::scene::text::TextAlign::from_name(align));
+        }
+        return Ok(Element::Text(spec));
     }
 
     Err(crate::Error(

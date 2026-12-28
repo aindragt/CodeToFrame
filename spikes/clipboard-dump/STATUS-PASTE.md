@@ -70,6 +70,15 @@ lewat `tools/figma-shot.ps1`) dipakai sebagai bukti visual pendamping.
 | **Extension → Chrome → Figma** | 3766 | 3770 | +4 | **PASS** |
 | teks biasa `ZZPLAINTEST` (kontrol input) | 3735 | 3736 | +1 | **PASS** |
 | **Extension, badge + bold** (`ext-badge-bold`) | 3777 | 3782 | +5 | **PASS** |
+| **Extension, paragraf wrap** (`ext-wrap`) | 3784 | 3789 | +5 | **PASS** |
+
+Baris `ext-wrap`: paragraf `.body` di kartu Test Card dibuat panjang supaya wrap
+di lebar konten 372 px. Converter mengirim `width: 372`, `lineHeight: 1.5`,
+`height: 42.5`. Di Figma paragraf tampil dua baris di posisi yang benar (di bawah
+judul bold, di atas badge) — diverifikasi lewat zoom screenshot, bukan hanya
+delta node. Bukti: `rust/rounds/ext-wrap.after.png`. Sampel ground truth bentuk
+multi-baris Figma: dump `out/20261228-125133` (2 `baselines`, spasi pembungkus di
+akhir baris pertama, x glyph mulai dari 0 lagi di baris kedua).
 
 Kontrol input membuktikan fokus + `Ctrl+V` + `Ctrl+A`/`Ctrl+C` benar-benar sampai
 ke Figma, sehingga delta 0 sebelumnya adalah kegagalan payload yang nyata, bukan
