@@ -20,7 +20,8 @@ and the Windows clipboard format. Everything runs locally.
 | Labels inside styled spans/buttons (badges, pills) | proven |
 | Kerning via `GPOS`, CFF/OTF fonts, `.ttc` | not yet |
 | Multi-line wrapping (from browser line breaks, width + line-height) | proven |
-| Left/center/right text alignment | engine-tested, not yet eyeballed in Figma |
+| Left/center/right text alignment | left verified in Figma by pixel measurement; center offset engine-tested |
+| Baseline placement from measured browser font ascent | proven in Figma (ink within ~0.2-0.4px on title/body) |
 | Page fonts other than Inter (family is always Inter) | not yet |
 | Uniform solid borders (`border: 2px solid ...`), fill alpha, CSS opacity | engine-tested, not yet eyeballed in Figma |
 | Inline words (`<b>`, `<a>`) kept inside paragraph text | tested in Chromium; Figma paste not re-run yet |
@@ -101,6 +102,12 @@ what has not. Two rules that came out of getting the measurement wrong first:
   lines with Inter's advances. Because page fonts are not Inter yet, a line can
   break one word earlier or later than in the browser. Single-line text is
   shipped unwrapped. Explicit `<br>` line breaks are flattened to spaces.
+- Text layers are anchored at the line's content-area top with an explicit
+  baseline distance from the browser's `fontBoundingBoxAscent` (no extra
+  half-leading or `+1` nudge). Because the glyphs are Inter while the page may
+  use Segoe UI/system-ui, glyph ink can start ~1px off horizontally (side
+  bearings) and lines can be wider. Single-line labels in snug boxes with equal
+  side padding (badges, pills) are centered inside the content box.
 - Boxes carry a solid fill, corner radius and (for uniform solid CSS borders)
   a stroke. Fill alpha (`rgba(..., 0.5)`) becomes paint opacity. Borders that
   differ per side, dashed/dotted borders, gradients, shadows and images are

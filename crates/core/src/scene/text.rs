@@ -47,6 +47,11 @@ pub struct TextSpec {
     pub opacity: f32,
     /// Line height multiple; 1.25 is the convention used in testing.
     pub line_height_multiple: f32,
+    /// Baseline of the first line, measured from the node's top. When set by
+    /// the caller (from the browser's actual baseline), it overrides the
+    /// font-metrics formula so the baseline lands exactly where the page drew
+    /// it even when our bundled font metrics differ from the page's font.
+    pub baseline: Option<f32>,
     /// Fixed box width. `None` lays each paragraph out on a single line.
     pub width: Option<f32>,
     /// Box height as measured by the caller (what Figma puts in `size.y`).
@@ -72,6 +77,7 @@ impl TextSpec {
             color: Rgba::BLACK,
             opacity: 1.0,
             line_height_multiple: 1.25,
+            baseline: None,
             width: None,
             box_height: None,
             align: TextAlign::Left,
@@ -96,6 +102,11 @@ impl TextSpec {
 
     pub fn opacity(mut self, opacity: f32) -> Self {
         self.opacity = opacity;
+        self
+    }
+
+    pub fn baseline(mut self, baseline: f32) -> Self {
+        self.baseline = Some(baseline);
         self
     }
 
@@ -147,7 +158,9 @@ pub fn layout(spec: &TextSpec, blobs: &mut Vec<Vec<u8>>) -> Result<Layout, Error
     let line_height = spec.size * spec.line_height_multiple;
     let ascent = (font.ascender as f32 / upm) * spec.size;
     let descent = (-font.descender as f32 / upm) * spec.size;
-    let baseline_in_line = (line_height - (ascent + descent)) / 2.0 + ascent;
+    let baseline_in_line = spec
+        .baseline
+        .unwrap_or((line_height - (ascent + descent)) / 2.0 + ascent);
 
     // Resolve every character once: glyph id, advance (em and px), and the kern
     // against the previous character (px). Breaks never kern across lines.
@@ -207,12 +220,20 @@ pub fn layout(spec: &TextSpec, blobs: &mut Vec<Vec<u8>>) -> Result<Layout, Error
         while visible > start && chars[visible - 1].is_whitespace() {
             visible -= 1;
         }
-        let visible_width = if visible == end { line_width } else { pens[visible - start] };
+        let visible_width = if visible == end {
+            line_width
+        } else if visible > start {
+            pens[visible - 1 - start] + advance[visible - 1]
+        } else {
+            0.0
+        };
         let box_width = spec.width.unwrap_or(line_width);
+        // Do not clamp negative offsets: when a substitute font is wider than
+        // the CSS content box, centering must start before the box edge.
         let offset = match spec.align {
             TextAlign::Left => 0.0,
-            TextAlign::Center => ((box_width - visible_width) / 2.0).max(0.0),
-            TextAlign::Right => (box_width - visible_width).max(0.0),
+            TextAlign::Center => (box_width - visible_width) / 2.0,
+            TextAlign::Right => box_width - visible_width,
         };
         let line_y = line_idx as f32 * line_height;
         let baseline_y = line_y + baseline_in_line;

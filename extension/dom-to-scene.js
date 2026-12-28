@@ -205,16 +205,23 @@ function ownText(el, win) {
 function textOrigin(el, win) {
   const range = el.ownerDocument.createRange();
   range.selectNodeContents(el);
-  const rects = range.getClientRects();
+  const rects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
   if (rects.length > 0) {
+    // Topmost rect is the first line (leftmost on ties); min-left alone could
+    // pick a lower, more indented line.
     let first = rects[0];
     for (const r of rects) {
-      if (r.width > 0 && r.height > 0 && r.left < first.left + 0.01) first = r;
+      if (
+        r.top < first.top - 1 ||
+        (Math.abs(r.top - first.top) <= 1 && r.left < first.left)
+      ) {
+        first = r;
+      }
     }
-    const box = el.getBoundingClientRect();
     return {
       x: first.left + win.scrollX,
       y: first.top + win.scrollY,
+      width: first.width,
       height: first.height,
     };
   }
@@ -222,6 +229,7 @@ function textOrigin(el, win) {
   return {
     x: box.left + px(win.getComputedStyle(el).paddingLeft) + win.scrollX,
     y: box.top + win.scrollY,
+    width: box.width,
     height: box.height,
   };
 }
@@ -388,6 +396,23 @@ function sceneFromElement(root, options = {}) {
    * than one line. A single line stays unbounded, so font differences between
    * the page and bundled Inter never force a wrap the page does not have.
    */
+  let measureCtx = null;
+  /** Ascent above baseline of the element's font, from canvas metrics. */
+  function fontAscent(style) {
+    try {
+      if (!measureCtx) {
+        measureCtx = document.createElement("canvas").getContext("2d");
+      }
+      if (measureCtx) {
+        measureCtx.font =
+          style.fontStyle + " " + style.fontWeight + " " + style.fontSize + " " + style.fontFamily;
+        const a = measureCtx.measureText("Mg").fontBoundingBoxAscent;
+        if (a > 0) return a;
+      }
+    } catch {}
+    return px(style.fontSize) * 0.9;
+  }
+
   function textNode(el, style, characters, win) {
     const origin = textOrigin(el, win);
     const p = at(origin.x, origin.y);
@@ -406,12 +431,17 @@ function sceneFromElement(root, options = {}) {
       ? style.textAlign
       : "left";
 
+    // A Range rect is the font's content area, so its top is NOT the line box
+    // top: it already includes half-leading. Anchoring the node at that top and
+    // telling the engine the exact baseline distance from it puts Figma's first
+    // baseline at origin.top + ascent — verified against glyph ink positions.
+    const ascent = Math.round(fontAscent(style) * 100) / 100;
+
     const out = {
       characters,
       x: p.x,
-      // The range rect top is the line box top; nudge to the text baseline
-      // area so the glyphs land where the browser drew them.
-      y: Math.round((p.y + 1) * 100) / 100,
+      y: p.y,
+      baseline: ascent,
       size,
       weight: Math.round(px(style.fontWeight)) || 400,
       lineHeight,
@@ -428,7 +458,24 @@ function sceneFromElement(root, options = {}) {
       out.align = align;
       const contentLeft = box.left + px(style.paddingLeft) + win.scrollX;
       out.x = round2(contentLeft - originX);
-      out.y = round2(lines.top + win.scrollY - originY + 1);
+      out.y = round2(lines.top + win.scrollY - originY);
+    } else {
+      // A box that hugs its text (badge, pill) was sized by the page's font.
+      // Inter has different advance widths, so anchoring at the left padding
+      // leaves the label visibly off-center inside the pill. When the content
+      // box snugly fits one line and side paddings match, center it.
+      const padL = px(style.paddingLeft);
+      const padR = px(style.paddingRight);
+      if (
+        contentWidth > 0 &&
+        origin.width > 0 &&
+        Math.abs(padL - padR) < 1 &&
+        Math.abs(contentWidth - origin.width) < 6
+      ) {
+        out.align = "center";
+        out.width = round2(contentWidth);
+        out.x = round2(box.left + padL + win.scrollX - originX);
+      }
     }
     return out;
   }
@@ -464,10 +511,11 @@ function sceneFromElement(root, options = {}) {
       text: {
         characters: rootText,
         x: p.x,
-        y: round2(p.y + 1),
+        y: p.y,
+        baseline: Math.round(fontAscent(rootComputed) * 100) / 100,
         size: px(rootComputed.fontSize) || 16,
         weight: Math.round(px(rootComputed.fontWeight)) || 400,
-        fill: parseColor(rootComputed.color)?.hex ?? "#000000",
+        fill: hexWithAlpha(parseColor(rootComputed.color)) ?? "#000000",
       },
     });
   }

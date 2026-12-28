@@ -3,7 +3,7 @@
 // Jalankan: node tools/dom-convert-test.mjs
 //
 // Fokusnya kasus yang bisa membuat teks hilang, dobel, atau salah tempat di
-// converter — bukan hal yang sudah terbukti di Figma.
+// converter â€” bukan hal yang sudah terbukti di Figma.
 
 import http from "node:http";
 import fs from "node:fs";
@@ -152,7 +152,20 @@ try {
   assert(wrapChildren[0].text && wrapChildren[0].frame === undefined, "single text child stays text");
   assert(results.wrap.elements[0].frame.fill === "#ffffff", "root surface defaults to white");
 
-  console.log("PASS dom-convert-test: inline text kept once, nested list kept, badge text kept");
+  // Placement: text nodes carry a measured baseline and snug pill labels center
+  // themselves instead of sticking to left padding with a wider fallback font.
+  const mixedKids = results.mixed.elements[0].frame.children;
+  const badgeFrame = mixedKids.map((c) => c.frame).find((f) => f && f.name === "span.badge");
+  assert(badgeFrame, "badge frame not found in tree");
+  const badgeText = badgeFrame.children.map((c) => c.text).find(Boolean);
+  assert(badgeText && badgeText.align === "center" && badgeText.width > 0,
+    `snug badge label should be centered with width: ${JSON.stringify(badgeText)}`);
+  for (const t of [badgeText, ...mixedKids.map((c) => c.text).filter(Boolean)]) {
+    assert(typeof t.baseline === "number" && t.baseline > 0 && t.baseline < t.size * 1.5,
+      `text baseline must be measured ascent, got ${JSON.stringify(t.baseline)}`);
+  }
+
+  console.log("PASS dom-convert-test: inline text kept once, nested list kept, badge centered, baseline measured");
   code = 0;
 } catch (e) {
   console.error("FAIL:", e.message);
@@ -162,3 +175,4 @@ try {
   server.close();
 }
 process.exit(code);
+

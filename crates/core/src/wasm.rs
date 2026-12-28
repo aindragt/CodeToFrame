@@ -287,6 +287,9 @@ fn element_from_json(v: &serde_json::Value) -> crate::Result<Element> {
             .color(color_field(text)?.unwrap_or(Rgba::BLACK))
             .opacity(num_field(text, "opacity", 1.0))
             .line_height(num_field(text, "lineHeight", 1.25));
+        if let Some(b) = text.get("baseline").and_then(|b| b.as_f64()) {
+            spec = spec.baseline(b as f32);
+        }
         if let Some(w) = text.get("width").and_then(|w| w.as_f64()) {
             if w > 0.0 {
                 spec = spec.width(w as f32);
