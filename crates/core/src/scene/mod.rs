@@ -4,6 +4,8 @@
 //! every clone carries the exact field set Figma expects. We only override what
 //! we author: guid, name, size, transform, paints and text layout data.
 
+use std::collections::HashMap;
+
 use crate::font::blob;
 use crate::font::TrueType;
 use crate::kiwi::{Codec, Message, Value};
@@ -17,6 +19,11 @@ pub mod text;
 pub mod enum_values {
     pub const PAINT_SOLID: u32 = 0;
     pub const PAINT_GRADIENT_LINEAR: u32 = 1;
+    pub const PAINT_IMAGE: u32 = 5;
+    pub const IMAGE_SCALE_STRETCH: u32 = 0;
+    pub const IMAGE_SCALE_FIT: u32 = 1;
+    pub const IMAGE_SCALE_FILL: u32 = 2;
+    pub const IMAGE_SCALE_TILE: u32 = 3;
     pub const EFFECT_INNER_SHADOW: u32 = 0;
     pub const EFFECT_DROP_SHADOW: u32 = 1;
     pub const INTERPOLATION_COLOR_SPACE_DEFAULT: u32 = 0;
@@ -131,6 +138,62 @@ pub struct GradientStop {
 pub struct LinearGradient {
     pub angle_deg: f32,
     pub stops: Vec<GradientStop>,
+}
+
+/// How an image is fitted into the box it fills (CSS `background-size` /
+/// `object-fit`), mapped onto Figma's `ImageScaleMode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageScaleMode {
+    /// `object-fit: fill` / `background-size: 100% 100%` — stretch, ignore ratio.
+    Stretch,
+    /// `contain` — whole image visible, letterboxed.
+    Fit,
+    /// `cover` — fill the box, crop overflow.
+    Fill,
+    /// `repeat` at the image's own pixel size.
+    Tile,
+}
+
+impl ImageScaleMode {
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "STRETCH" | "stretch" => Self::Stretch,
+            "FIT" | "fit" | "contain" => Self::Fit,
+            "TILE" | "tile" | "repeat" => Self::Tile,
+            _ => Self::Fill,
+        }
+    }
+
+    fn figma_value(self) -> u32 {
+        match self {
+            Self::Stretch => enum_values::IMAGE_SCALE_STRETCH,
+            Self::Fit => enum_values::IMAGE_SCALE_FIT,
+            Self::Fill => enum_values::IMAGE_SCALE_FILL,
+            Self::Tile => enum_values::IMAGE_SCALE_TILE,
+        }
+    }
+}
+
+/// One bitmap layer: the bytes travel separately in `Message.blobs` (keyed by
+/// the SHA-1 of the file, which is also the `Image.hash` Figma looks images up
+/// by); the paint itself only carries the hash, intrinsic size and blob index
+/// (`Image.dataBlob`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageFill {
+    /// SHA-1 of the encoded image file (PNG/JPEG/WebP/GIF bytes).
+    pub hash: [u8; 20],
+    /// Intrinsic pixel size of the image (Figma's `originalImageWidth/Height`).
+    pub width: u32,
+    pub height: u32,
+    pub scale_mode: ImageScaleMode,
+}
+
+/// One layer of CSS `background-image`, in CSS order (the first layer is the
+/// topmost one, painted last in Figma's bottom-to-top `fillPaints`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum BackgroundLayer {
+    Linear(LinearGradient),
+    Image(ImageFill),
 }
 
 /// One CSS `box-shadow` entry.
@@ -265,19 +328,53 @@ fn shadow_effect(s: &Shadow) -> Value {
     )
 }
 
-/// CSS paints the solid `background-color` below `background-image`, so the
-/// solid fill comes first and the gradient paint is stacked on top of it.
-fn fill_paints(fill: Option<Rgba>, gradient: Option<&LinearGradient>, size: (f32, f32)) -> Value {
-    let mut paints = Vec::new();
-    if let Some(c) = fill {
-        paints.push(c.to_paint());
+fn identity_matrix() -> Value {
+    Value::Object(
+        Message::new()
+            .with("m00", Value::Float(1.0))
+            .with("m01", Value::Float(0.0))
+            .with("m02", Value::Float(0.0))
+            .with("m10", Value::Float(0.0))
+            .with("m11", Value::Float(1.0))
+            .with("m12", Value::Float(0.0)),
+    )
+}
+
+fn hash_hex(hash: &[u8; 20]) -> String {
+    let mut s = String::with_capacity(40);
+    for b in hash {
+        s.push_str(&format!("{b:02x}"));
     }
-    if let Some(g) = gradient {
-        if g.stops.len() >= 2 {
-            paints.push(linear_gradient_paint(size.0, size.1, g));
-        }
-    }
-    Value::Array(paints)
+    s
+}
+
+/// Figma IMAGE paint. Image bytes never live in the paint: `image.dataBlob`
+/// indexes `Message.blobs`, and `image.hash` is the SHA-1 of the image file.
+/// A plugin-authored copy carries its own bytes this way, and Figma reads them
+/// on paste (no server-side image store involved).
+fn image_paint(fill: &ImageFill, blob_index: usize, name: &str) -> Value {
+    let image = Message::new()
+        .with(
+            "hash",
+            Value::Array(fill.hash.iter().map(|b| Value::Byte(*b)).collect()),
+        )
+        .with("name", Value::Str(name.to_string()))
+        .with("dataBlob", Value::Uint(blob_index as u32));
+    Value::Object(
+        Message::new()
+            .with("type", Value::Enum(enum_values::PAINT_IMAGE))
+            .with("opacity", Value::Float(1.0))
+            .with("visible", Value::Bool(true))
+            .with("blendMode", Value::Enum(enum_values::BLEND_NORMAL))
+            .with("image", Value::Object(image.clone()))
+            .with("imageThumbnail", Value::Object(image))
+            .with("imageScaleMode", Value::Enum(fill.scale_mode.figma_value()))
+            .with("scale", Value::Float(1.0))
+            .with("rotation", Value::Float(0.0))
+            .with("transform", identity_matrix())
+            .with("originalImageWidth", Value::Uint(fill.width))
+            .with("originalImageHeight", Value::Uint(fill.height)),
+    )
 }
 
 // ---------- guid helpers ----------
@@ -432,8 +529,9 @@ pub struct Frame {
     pub size: (f32, f32),
     pub position: (f32, f32),
     pub fill: Option<Rgba>,
-    /// CSS `background-image: linear-gradient(...)` painted over the solid fill.
-    pub gradient: Option<LinearGradient>,
+    /// CSS `background-image` layers in CSS order (first = topmost), painted
+    /// over the solid fill.
+    pub backgrounds: Vec<BackgroundLayer>,
     /// CSS `box-shadow` layers, in source order.
     pub shadows: Vec<Shadow>,
     /// Corner radius in pixels; 0 leaves the field off the node.
@@ -452,7 +550,7 @@ pub struct Rect {
     pub size: (f32, f32),
     pub position: (f32, f32),
     pub fill: Option<Rgba>,
-    pub gradient: Option<LinearGradient>,
+    pub backgrounds: Vec<BackgroundLayer>,
     pub shadows: Vec<Shadow>,
     pub radius: f32,
     pub stroke: Option<Rgba>,
@@ -474,6 +572,11 @@ pub struct Builder {
     next_local: u32,
     /// Blob payloads collected across the whole message (indexes are global).
     pub blobs: Vec<Vec<u8>>,
+    /// Raw image bytes keyed by lowercase SHA-1 hex, supplied by the caller.
+    images: HashMap<String, Vec<u8>>,
+    /// Blob index already assigned to each image hash (one blob per image,
+    /// shared by every paint that uses it).
+    image_blobs: HashMap<String, usize>,
 }
 
 impl Builder {
@@ -486,7 +589,62 @@ impl Builder {
             session_id,
             next_local: 1,
             blobs: Vec::new(),
+            images: HashMap::new(),
+            image_blobs: HashMap::new(),
         }
+    }
+
+    /// Register image bytes under their lowercase SHA-1 hex. Image layers whose
+    /// hash is not registered here are dropped instead of emitting a paint
+    /// Figma could not resolve.
+    pub fn with_images(mut self, images: Vec<(String, Vec<u8>)>) -> Self {
+        for (hash, bytes) in images {
+            self.images.entry(hash.to_ascii_lowercase()).or_insert(bytes);
+        }
+        self
+    }
+
+    /// Blob index for an image, appending its bytes to `blobs` on first use.
+    fn image_blob_index(&mut self, hash: &[u8; 20]) -> Option<(usize, String)> {
+        let hex = hash_hex(hash);
+        if let Some(&index) = self.image_blobs.get(&hex) {
+            return Some((index, hex));
+        }
+        let bytes = self.images.get(&hex)?.clone();
+        let index = self.blobs.len();
+        self.blobs.push(bytes);
+        self.image_blobs.insert(hex.clone(), index);
+        Some((index, hex))
+    }
+
+    /// CSS paints the solid `background-color` below `background-image`, so the
+    /// solid fill comes first and the background layers follow bottom-to-top
+    /// (CSS lists layers top-first, Figma paints bottom-first).
+    fn fill_paints(
+        &mut self,
+        fill: Option<Rgba>,
+        backgrounds: &[BackgroundLayer],
+        size: (f32, f32),
+    ) -> Value {
+        let mut paints = Vec::new();
+        if let Some(c) = fill {
+            paints.push(c.to_paint());
+        }
+        for layer in backgrounds.iter().rev() {
+            match layer {
+                BackgroundLayer::Linear(g) => {
+                    if g.stops.len() >= 2 {
+                        paints.push(linear_gradient_paint(size.0, size.1, g));
+                    }
+                }
+                BackgroundLayer::Image(img) => {
+                    if let Some((index, hex)) = self.image_blob_index(&img.hash) {
+                        paints.push(image_paint(img, index, &hex));
+                    }
+                }
+            }
+        }
+        Value::Array(paints)
     }
 
     /// Force a specific session id for authored guids.
@@ -563,10 +721,8 @@ impl Builder {
         node.set("name", Value::Str(frame.name.clone()));
         node.set("size", vec2(frame.size.0, frame.size.1));
         node.set("transform", at(frame.position.0, frame.position.1));
-        node.set(
-            "fillPaints",
-            fill_paints(frame.fill, frame.gradient.as_ref(), frame.size),
-        );
+        let paints = self.fill_paints(frame.fill, &frame.backgrounds, frame.size);
+        node.set("fillPaints", paints);
         node.set("stackMode", Value::Enum(enum_values::STACK_MODE_NONE));
         // The FRAME template was captured without cornerRadius, so only add it
         // when the box is actually rounded (badges, buttons, cards).
@@ -628,10 +784,8 @@ impl Builder {
         } else {
             node.remove("cornerRadius");
         }
-        node.set(
-            "fillPaints",
-            fill_paints(rect.fill, rect.gradient.as_ref(), rect.size),
-        );
+        let paints = self.fill_paints(rect.fill, &rect.backgrounds, rect.size);
+        node.set("fillPaints", paints);
         // Keep strokePaints and effects from the template's field set: removing
         // them made Figma's reader trap. But the template's VALUES are a grey
         // border and a drop shadow, which must not leak onto every rectangle.

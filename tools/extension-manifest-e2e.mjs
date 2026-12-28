@@ -15,8 +15,67 @@ import http from "node:http";
 import path from "node:path";
 import os from "node:os";
 import { spawn, execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import kiwi from "kiwi-schema";
 import zlib from "node:zlib";
+
+// ---------- fixture images (generated, no binary files in the repo) ----------
+
+function crc32(buf) {
+  let crc = 0xffffffff;
+  for (let n = 0; n < buf.length; n++) {
+    let c = (crc ^ buf[n]) & 0xff;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crc = (crc >>> 8) ^ c;
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const td = Buffer.concat([Buffer.from(type), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(td));
+  return Buffer.concat([len, td, crc]);
+}
+
+function makePng(w, h, pixel) {
+  const stride = w * 3 + 1;
+  const raw = Buffer.alloc(stride * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const [r, g, b] = pixel(x, y);
+      const o = y * stride + 1 + x * 3;
+      raw[o] = r;
+      raw[o + 1] = g;
+      raw[o + 2] = b;
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // truecolour RGB
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", zlib.deflateSync(raw)),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+// 32x20 with four solid quadrants so crops/stretches are measurable in pixels.
+const SWATCH_PNG = makePng(32, 20, (x, y) =>
+  x < 16
+    ? y < 10 ? [230, 60, 60] : [245, 200, 60]
+    : y < 10 ? [40, 110, 220] : [40, 160, 90]
+);
+const INLINE_PNG = makePng(8, 8, () => [255, 136, 0]);
+const INLINE_DATA_URL = "data:image/png;base64," + INLINE_PNG.toString("base64");
+const BADGE_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">' +
+  '<rect width="24" height="24" fill="#7c3aed"/><circle cx="12" cy="12" r="7" fill="#ffffff"/></svg>';
 
 const args = process.argv.slice(2);
 const chromiumArg = args.indexOf("--chromium");
@@ -70,6 +129,13 @@ const PAGE = `<!doctype html>
   .inset { width: 160px; height: 36px; margin-top: 12px; background: #e8edf5; border-radius: 6px; box-shadow: inset 0 3px 8px rgba(0, 0, 0, 0.45); }
   .fancy { width: 200px; height: 56px; margin-top: 14px; border-radius: 8px; background-color: #112233; background-image: linear-gradient(to bottom right, rgb(255, 0, 0) 0%, rgb(0, 200, 0) 50%, rgb(0, 0, 255) 100%); box-shadow: 0 6px 18px -4px rgba(0, 0, 0, 0.3); }
   .fancy-label { color: #ffffff; font-size: 14px; font-weight: 700; padding: 10px 14px; display: block; }
+  .imgs { display: flex; gap: 10px; margin-top: 14px; align-items: flex-start; }
+  .photo { width: 96px; height: 64px; object-fit: cover; border-radius: 8px; }
+  .photo-fit { width: 96px; height: 64px; object-fit: contain; background: #eef0f4; }
+  .photo-inline { width: 24px; height: 24px; }
+  .photo-svg { width: 40px; height: 40px; }
+  .bgphoto { width: 96px; height: 64px; background-image: url('/swatch.png'); background-size: cover; background-repeat: no-repeat; border-radius: 8px; }
+  .bgstack2 { width: 120px; height: 64px; margin-top: 10px; background-color: #102030; background-image: linear-gradient(to right, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.6)), url('/swatch.png'); background-size: 100% 100%, cover; background-repeat: no-repeat; border-radius: 8px; }
 </style></head>
 <body>
   <div class="card" id="card" data-name="Fixture Card">
@@ -85,6 +151,14 @@ const PAGE = `<!doctype html>
     <div class="multi" data-name="Multi Shadow"></div>
     <div class="inset" data-name="Inset Shadow"></div>
     <div class="fancy" data-name="Gradient Frame"><span class="fancy-label">Fancy</span></div>
+    <div class="imgs">
+      <img class="photo" data-name="Img Cover" src="/swatch.png" alt="Swatch">
+      <img class="photo-fit" data-name="Img Contain" src="/swatch.png" alt="Swatch Fit">
+      <img class="photo-inline" data-name="Img Inline" src="${INLINE_DATA_URL}" alt="Dot">
+      <img class="photo-svg" data-name="Img SVG" src="/badge.svg" alt="Badge">
+      <div class="bgphoto" data-name="BG Photo"></div>
+    </div>
+    <div class="bgstack2" data-name="BG Stack"></div>
   </div>
 </body></html>`;
 
@@ -93,6 +167,16 @@ const server = http.createServer((req, res) => {
   if (url === "/") {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(PAGE);
+    return;
+  }
+  if (url === "/swatch.png") {
+    res.writeHead(200, { "content-type": "image/png" });
+    res.end(SWATCH_PNG);
+    return;
+  }
+  if (url === "/badge.svg") {
+    res.writeHead(200, { "content-type": "image/svg+xml" });
+    res.end(BADGE_SVG);
     return;
   }
   res.writeHead(404);
@@ -414,7 +498,77 @@ function assertPayloadFeatures(label, msg) {
       Math.abs((ffx[0].color?.a ?? 1) - 0.3) > 0.01) {
     throw new Error(label + ": gradient frame shadow wrong: " + JSON.stringify(ffx));
   }
-  console.log(`[${label}] gradients=${gradientPaints.length} effects=${effects.length} pillowShadow=${ps.radius}/${ps.spread}/${(ps.color?.a ?? 0).toFixed(2)} multi=${mfx.length} inset=${ifx[0].type} fancyStops=${fp.stops.length}`);
+  // Images: IMAGE paints carry SHA-1 hash + dataBlob index; the blob holds the
+  // exact image file bytes whose SHA-1 equals the hash (Figma's image key).
+  const imagePaints = [];
+  for (const n of nc) {
+    for (const p of Array.isArray(n.fillPaints) ? n.fillPaints : []) {
+      if (p.type === "IMAGE") imagePaints.push({ node: n, paint: p });
+    }
+  }
+  if (imagePaints.length < 6) {
+    throw new Error(label + ": expected 6 IMAGE paints, got " + imagePaints.length);
+  }
+  const toBytes = (b) => (b instanceof Uint8Array ? b : Uint8Array.from(Object.values(b || {})));
+  const blobs = msg.blobs || [];
+  const blobBytes = (i) => {
+    if (!(i >= 0 && i < blobs.length)) throw new Error(label + ": dataBlob " + i + " outside blobs (" + blobs.length + ")");
+    return Buffer.from(toBytes(blobs[i].bytes));
+  };
+  const imageNode = (name) => {
+    const n = nc.find((x) => x.name === name);
+    return n && (n.fillPaints || []).find((p) => p.type === "IMAGE");
+  };
+  const hashHex = (paint) => Buffer.from(toBytes(paint.image.hash)).toString("hex");
+  for (const { node, paint } of imagePaints) {
+    const bytes = blobBytes(paint.image.dataBlob);
+    const digest = crypto.createHash("sha1").update(bytes).digest("hex");
+    if (digest !== hashHex(paint)) {
+      throw new Error(label + ": blob SHA-1 " + digest + " != image.hash " + hashHex(paint) + " on " + node.name);
+    }
+    if (paint.image.name !== hashHex(paint)) {
+      throw new Error(label + ": image.name should be the SHA-1 hex, got " + paint.image.name);
+    }
+  }
+  const imgCover = imageNode("Img Cover");
+  if (!imgCover || imgCover.imageScaleMode !== "FILL" || !blobBytes(imgCover.image.dataBlob).equals(SWATCH_PNG) ||
+      imgCover.originalImageWidth !== 32 || imgCover.originalImageHeight !== 20) {
+    throw new Error(label + ": Img Cover wrong: " + JSON.stringify(imgCover && { mode: imgCover.imageScaleMode, w: imgCover.originalImageWidth, h: imgCover.originalImageHeight }));
+  }
+  const imgContain = imageNode("Img Contain");
+  if (!imgContain || imgContain.imageScaleMode !== "FIT" || !blobBytes(imgContain.image.dataBlob).equals(SWATCH_PNG)) {
+    throw new Error(label + ": Img Contain wrong: " + JSON.stringify(imgContain && { mode: imgContain.imageScaleMode }));
+  }
+  const imgInline = imageNode("Img Inline");
+  if (!imgInline || imgInline.imageScaleMode !== "STRETCH" || !blobBytes(imgInline.image.dataBlob).equals(INLINE_PNG) ||
+      imgInline.originalImageWidth !== 8 || imgInline.originalImageHeight !== 8) {
+    throw new Error(label + ": Img Inline (data URL) wrong: " + JSON.stringify(imgInline && { mode: imgInline.imageScaleMode, bytes: blobBytes(imgInline.image.dataBlob).length }));
+  }
+  const imgSvg = imageNode("Img SVG");
+  if (!imgSvg || imgSvg.imageScaleMode !== "STRETCH" || imgSvg.originalImageWidth !== 24 || imgSvg.originalImageHeight !== 24) {
+    throw new Error(label + ": Img SVG should be rasterised to 24x24: " + JSON.stringify(imgSvg && { mode: imgSvg.imageScaleMode, w: imgSvg.originalImageWidth, h: imgSvg.originalImageHeight }));
+  }
+  const svgBytes = blobBytes(imgSvg.image.dataBlob);
+  if (!(svgBytes[0] === 0x89 && svgBytes[1] === 0x50 && svgBytes[2] === 0x4e && svgBytes[3] === 0x47)) {
+    throw new Error(label + ": Img SVG blob is not a PNG");
+  }
+  const bgPhoto = imageNode("BG Photo");
+  if (!bgPhoto || bgPhoto.imageScaleMode !== "FILL" || !blobBytes(bgPhoto.image.dataBlob).equals(SWATCH_PNG)) {
+    throw new Error(label + ": BG Photo wrong: " + JSON.stringify(bgPhoto && { mode: bgPhoto.imageScaleMode }));
+  }
+  // Multi-layer background: solid under image under translucent gradient.
+  const bgStack = nodeByName("BG Stack");
+  const stackTypes = (bgStack?.fillPaints || []).map((p) => p.type);
+  if (stackTypes.join(",") !== "SOLID,IMAGE,GRADIENT_LINEAR" ||
+      !blobBytes(bgStack.fillPaints[1].image.dataBlob).equals(SWATCH_PNG)) {
+    throw new Error(label + ": BG Stack layers wrong: " + JSON.stringify(stackTypes));
+  }
+  // One blob per unique image even though swatch.png is used by four nodes.
+  const swatchBlobs = blobs.filter((b) => Buffer.from(toBytes(b.bytes)).equals(SWATCH_PNG)).length;
+  if (swatchBlobs !== 1) {
+    throw new Error(label + ": expected swatch.png once in blobs, got " + swatchBlobs);
+  }
+  console.log(`[${label}] gradients=${gradientPaints.length} effects=${effects.length} pillowShadow=${ps.radius}/${ps.spread}/${(ps.color?.a ?? 0).toFixed(2)} multi=${mfx.length} inset=${ifx[0].type} fancyStops=${fp.stops.length} images=${imagePaints.length} imageBlobs=${blobs.length} stack=${stackTypes.join(">")}`);
 }
 
 async function main() {

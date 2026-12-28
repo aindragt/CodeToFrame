@@ -180,7 +180,7 @@ fn demo(args: &[String]) -> Result<()> {
             size: (400.0, 140.0),
             position: (40.0, 90.0),
             fill: Some(Rgba::hex("#1e6f50")?),
-            gradient: None,
+            backgrounds: vec![],
             shadows: vec![],
             radius: 18.0,
             stroke: None,
@@ -204,7 +204,7 @@ fn demo(args: &[String]) -> Result<()> {
             size: (480.0, 260.0),
             position: (0.0, 0.0),
             fill: Some(Rgba::WHITE),
-            gradient: None,
+            backgrounds: vec![],
             shadows: vec![],
             radius: 0.0,
             stroke: None,
@@ -221,6 +221,7 @@ fn demo(args: &[String]) -> Result<()> {
         codeframe_core::PasteOptions {
             session_id: session,
             local_id_base: local_base,
+            ..Default::default()
         },
     )?;
 

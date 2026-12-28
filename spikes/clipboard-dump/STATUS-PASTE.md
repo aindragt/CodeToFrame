@@ -256,3 +256,57 @@ kalau pengguna memberi izin saat itu juga. Bersihkan hasil percobaan dengan
   (`CLEANUP_OK removed 5452:3873 before=45 after=44 removedNodes=20`), plugin sementara
   dihapus dari daftar Development (tersisa SP-05, SP-01). Node Page 1 kembali 3799
   (44 direct children) diverifikasi lewat Ctrl+A + Ctrl+C + kiwi decode.
+
+## 2026-12-28 - Gambar bitmap di clipboard (`Image.dataBlob` + `Message.blobs`) dan multi-layer background
+
+- Payload dihasilkan jalur asli ekstensi unpacked (popup click -> content.js ->
+  `captureScene` async -> `scene.images` -> WASM -> clipboard) dengan fixture e2e
+  yang diperluas: `<img>` swatch.png (32x20, `object-fit: cover`), `<img>` swatch
+  yang sama dengan `object-fit: contain` + latar `#eef0f4`, `<img>` data URL PNG
+  8x8 oranye, `<img>` badge.svg (24x24, dirasterisasi ke PNG), `div.bgphoto`
+  dengan `background-image: url(swatch.png)` cover, dan `div.bgstack` dengan
+  solid `#102030` + `url(swatch.png)` stretch + linear-gradient putih 0->0.6.
+  Payload: nodeChanges=29, 4 text, 2 stroke, 6 gradient paint, 7 effects,
+  6 IMAGE paint; `msg.blobs` total 74 (glyph + 3 blob gambar unik: swatch.png,
+  PNG inline 8x8, PNG hasil raster SVG 24x24). Assertion e2e memeriksa setiap
+  blob gambar: SHA-1(bytes) == image.hash, image.name == hash hex, dataBlob
+  menunjuk indeks blob yang benar, dan swatch.png hanya muncul sekali di blobs
+  meski dipakai 4 node.
+- Paste satu kali ke PBL (Page 1): jumlah node naik 3794 -> 3821 subtree Page 1
+  (nodeChanges 3799 -> 3826, direct children 44 -> 45). Subtree uji `body`
+  (5454:3894) = 27 node (1 FRAME + 26 descendant) dan dirender lengkap.
+- Decode ulang Ctrl+A+C setelah paste: 6 paint IMAGE membawa hash + name yang
+  sama dengan hash payload (swatch 5230acc9..., inline aa38045c..., SVG
+  raster 6ef16fb8...), mode FILL/FIT/STRETCH sesuai, dan `dataBlob` sudah
+  di-resolve Figma (tidak ada lagi di node hasil decode) -> Figma menyerap blob
+  gambar saat paste, bukan sekadar menyimpan referensi.
+  Node hasil decode: Img Cover [IMAGE FILL], Img Contain [SOLID, IMAGE FIT],
+  Img Inline [IMAGE STRETCH], Img SVG [IMAGE STRETCH], BG Photo [IMAGE FILL],
+  BG Stack [SOLID, IMAGE FILL, GRADIENT_LINEAR].
+- Pengukuran piksel screenshot Figma (kalibrasi tepi body 1020.8 px CSS = 731 px
+  layar, skala 0.7161, origin (439, 172.1)), rata-rata 5x5 di titik tengah
+  kuadran sumber:
+  - Img Cover (cover) 4 kuadran: RGB persis (230,60,60), (40,110,220),
+    (245,200,60), (40,160,90) -> selisih 0.
+  - Img Contain (contain) 4 kuadran: selisih 0; bar letterbox atas/bawah
+    (574,756) (608,756) (574,801) (608,801) = (238,240,244) = #eef0f4 persis,
+    tinggi gambar 44 px layar vs cover 46 px (60 CSS vs 64 CSS).
+  - Img Inline (data URL): (255,136,0) persis.
+  - Img SVG: sudut (124,58,237) persis, tengah putih; peta ASCII blok ungu
+    menunjukkan lingkaran putih utuh di tengah -> rasterisasi SVG benar.
+  - BG Photo (CSS background url, cover, radius 8): 4 kuadran selisih 0.
+  - BG Stack (solid + gambar stretch + gradasi putih 0->0.6 ke kanan):
+    4 sampel pada x=30/90 CSS: ekspektasi (234,89,89), (137,175,236),
+    (246,208,89), (137,203,164) vs Figma (234,90.7,90.7), (138.2,176.1,236),
+    (246.6,208.6,90.6), (138,203.4,165.3) -> selisih maks 1.5/255.
+  - Ringkasan 21 sampel: 17 selisih 0, 4 sampel gradasi di atas bitmap maks 1.5.
+- Pembersihan: layer uji `body` 5454:3894 dihapus lewat plugin guard-ID
+  (`CLEANUP_OK removed 5454:3894 before=45 after=44 removedNodes=27`), plugin
+  sementara dihapus lewat Manage plugins in development (tersisa SP-05, SP-01).
+  Page 1 kembali 3794 node subtree (44 direct children) / 3799 nodeChanges total,
+  diverifikasi lewat Ctrl+A + Ctrl+C + kiwi decode.
+- Catatan: Figma sempat ditutup/dibuka ulang saat pembersihan (PID baru 8376,
+  window baru 67382; zoom kanvas kini 57%). Satu klik nyasar sempat membuat
+  `Frame 1` (5462:2) dan langsung dihapus lewat plugin guard-ID yang sama
+  (`CLEANUP_OK removed 5462:2 ... removedNodes=1`); Page 1 terverifikasi bersih
+  3794/44 sebelum commit.

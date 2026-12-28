@@ -20,7 +20,10 @@
 use std::alloc::{alloc, dealloc, Layout};
 
 use crate::scene::text::TextSpec;
-use crate::{Element, Frame, GradientStop, LinearGradient, Rect, Rgba, Scene, Shadow, Templates};
+use crate::{
+    BackgroundLayer, Element, Frame, GradientStop, ImageFill, ImageScaleMode, LinearGradient, Rect,
+    Rgba, Scene, Shadow, Templates,
+};
 
 /// Build a Figma clipboard document from a scene description in JSON.
 ///
@@ -231,8 +234,47 @@ fn build_from_json(text: &str) -> crate::Result<String> {
         elements: built,
     };
     let templates = Templates::bundled()?;
-    let out = crate::build_paste(&scene, &templates)?;
+    let options = crate::PasteOptions {
+        images: images_field(&root),
+        ..Default::default()
+    };
+    let out = crate::build_paste_with_options(&scene, &templates, options)?;
     Ok(out.html)
+}
+
+/// `images: { "<sha1 hex>": "<base64 of the image file>" }` at the top level.
+/// Entries with a bad hash or bad base64 are skipped; a layer that references
+/// a missing image simply loses that layer instead of failing the whole paste.
+fn images_field(root: &serde_json::Value) -> Vec<(String, Vec<u8>)> {
+    let Some(obj) = root.get("images").and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (hash, value) in obj {
+        if !is_sha1_hex(hash) {
+            continue;
+        }
+        let Some(b64) = value.as_str() else { continue };
+        if let Ok(bytes) = crate::base64_decode(b64) {
+            out.push((hash.to_ascii_lowercase(), bytes));
+        }
+    }
+    out
+}
+
+fn is_sha1_hex(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn sha1_bytes(hex: &str) -> Option<[u8; 20]> {
+    if !is_sha1_hex(hex) {
+        return None;
+    }
+    let mut out = [0u8; 20];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
 }
 
 fn element_from_json(v: &serde_json::Value) -> crate::Result<Element> {
@@ -252,7 +294,7 @@ fn element_from_json(v: &serde_json::Value) -> crate::Result<Element> {
             size: (num_field(frame, "width", 100.0), num_field(frame, "height", 100.0)),
             position: (num_field(frame, "x", 0.0), num_field(frame, "y", 0.0)),
             fill: fill_field(frame)?,
-            gradient: gradient_field(frame)?,
+            backgrounds: backgrounds_field(frame)?,
             shadows: shadows_field(frame)?,
             radius: num_field(frame, "radius", 0.0),
             stroke: color_opt(frame, "stroke")?,
@@ -268,7 +310,7 @@ fn element_from_json(v: &serde_json::Value) -> crate::Result<Element> {
             size: (num_field(rect, "width", 100.0), num_field(rect, "height", 100.0)),
             position: (num_field(rect, "x", 0.0), num_field(rect, "y", 0.0)),
             fill: fill_field(rect)?,
-            gradient: gradient_field(rect)?,
+            backgrounds: backgrounds_field(rect)?,
             shadows: shadows_field(rect)?,
             radius: num_field(rect, "radius", 0.0),
             stroke: color_opt(rect, "stroke")?,
@@ -349,12 +391,40 @@ fn fill_field(v: &serde_json::Value) -> crate::Result<Option<Rgba>> {
     color_field(v)
 }
 
-/// `gradient: { angle: <deg>, stops: [{ color: "#rrggbb[aa]", position: 0..1 }] }`.
-/// Fewer than two stops cannot form a gradient, so the field is ignored then.
-fn gradient_field(v: &serde_json::Value) -> crate::Result<Option<LinearGradient>> {
-    let Some(g) = v.get("gradient").filter(|g| !g.is_null()) else {
-        return Ok(None);
-    };
+/// `layers: [ { kind: "linear", angle, stops } | { kind: "image", hash, width,
+/// height, mode } ]` in CSS order (first = topmost). The older single
+/// `gradient: { angle, stops }` field is still accepted when `layers` is absent.
+fn backgrounds_field(v: &serde_json::Value) -> crate::Result<Vec<BackgroundLayer>> {
+    let mut out = Vec::new();
+    if let Some(arr) = v.get("layers").and_then(|l| l.as_array()) {
+        for layer in arr {
+            match layer.get("kind").and_then(|k| k.as_str()) {
+                Some("linear") => {
+                    if let Some(g) = linear_gradient_from(layer)? {
+                        out.push(BackgroundLayer::Linear(g));
+                    }
+                }
+                Some("image") => {
+                    if let Some(img) = image_layer_from(layer) {
+                        out.push(BackgroundLayer::Image(img));
+                    }
+                }
+                _ => {}
+            }
+        }
+        return Ok(out);
+    }
+    if let Some(g) = v.get("gradient").filter(|g| !g.is_null()) {
+        if let Some(g) = linear_gradient_from(g)? {
+            out.push(BackgroundLayer::Linear(g));
+        }
+    }
+    Ok(out)
+}
+
+/// `{ angle: <deg>, stops: [{ color: "#rrggbb[aa]", position: 0..1 }] }`.
+/// Fewer than two stops cannot form a gradient, so the layer is ignored then.
+fn linear_gradient_from(g: &serde_json::Value) -> crate::Result<Option<LinearGradient>> {
     let angle_deg = num_field(g, "angle", 180.0);
     let mut stops = Vec::new();
     if let Some(arr) = g.get("stops").and_then(|s| s.as_array()) {
@@ -371,6 +441,18 @@ fn gradient_field(v: &serde_json::Value) -> crate::Result<Option<LinearGradient>
         return Ok(None);
     }
     Ok(Some(LinearGradient { angle_deg, stops }))
+}
+
+/// `{ kind: "image", hash: "<sha1 hex>", width, height, mode }`.
+fn image_layer_from(layer: &serde_json::Value) -> Option<ImageFill> {
+    let hash = sha1_bytes(layer.get("hash").and_then(|h| h.as_str())?)?;
+    let mode = layer.get("mode").and_then(|m| m.as_str()).unwrap_or("FILL");
+    Some(ImageFill {
+        hash,
+        width: num_field(layer, "width", 0.0).max(0.0).round() as u32,
+        height: num_field(layer, "height", 0.0).max(0.0).round() as u32,
+        scale_mode: ImageScaleMode::from_name(mode),
+    })
 }
 
 /// `shadows: [{ x, y, blur, spread, color: "#rrggbb[aa]", inset? }]`.
@@ -417,6 +499,7 @@ fn color_opt(v: &serde_json::Value, key: &str) -> crate::Result<Option<Rgba>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kiwi::Value;
 
     #[test]
     fn json_scene_with_gradient_and_shadow_builds() {
@@ -439,6 +522,97 @@ mod tests {
         }"##;
         let html = build_from_json(json).expect("gradient + shadow scene must build");
         assert!(html.contains("<!--(figma)"), "clipboard payload missing");
+    }
+
+    #[test]
+    fn json_scene_with_image_layer_embeds_bytes_in_blobs() {
+        // 4 fake "image" bytes; the hash below is their key, not a real digest
+        // (the engine trusts the hash the scene supplies and never re-hashes).
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        let b64 = crate::base64_encode(&[0x89u8, b'P', b'N', b'G']);
+        let json = format!(
+            r##"{{
+          "name": "ImgTest",
+          "images": {{ "{hash}": "{b64}" }},
+          "elements": [
+            {{ "frame": {{ "name": "Card", "width": 200, "height": 120, "fill": "#ffffff",
+                         "layers": [ {{ "kind": "image", "hash": "{hash}", "width": 64, "height": 32, "mode": "FIT" }},
+                           {{ "kind": "linear", "angle": 90, "stops": [
+                              {{ "color": "#ff0000", "position": 0 }}, {{ "color": "#0000ff", "position": 1 }} ] }} ],
+                         "children": [
+                           {{ "rect": {{ "name": "Photo", "width": 80, "height": 60, "x": 10, "y": 10,
+                                       "layers": [ {{ "kind": "image", "hash": "{hash}", "width": 64, "height": 32, "mode": "FILL" }} ] }} }}
+                         ] }} }}
+          ]
+        }}"##
+        );
+        let html = build_from_json(&json).expect("image scene must build");
+        let raw = crate::extract_from_cf_html(&html).expect("payload");
+        let payload = crate::Payload::decode(&raw).expect("decode payload");
+        let codec = crate::Codec::new(&payload.schema);
+        let msg = codec
+            .decode_by_name("Message", &payload.message_bytes().unwrap())
+            .expect("decode message");
+        let nodes = msg.array("nodeChanges").unwrap();
+        let card = nodes
+            .iter()
+            .filter_map(|n| n.as_message())
+            .find(|n| n.text("name") == Some("Card"))
+            .unwrap();
+        let fp = card.array("fillPaints").unwrap();
+        assert_eq!(fp.len(), 3, "solid, gradient, image (CSS top layer last)");
+        assert_eq!(fp[0].as_message().unwrap().get("type"), Some(&Value::Enum(0)));
+        assert_eq!(fp[1].as_message().unwrap().get("type"), Some(&Value::Enum(1)));
+        let image_paint = fp[2].as_message().unwrap();
+        assert_eq!(image_paint.get("type"), Some(&Value::Enum(5)), "IMAGE paint");
+        let img = image_paint.sub("image").unwrap();
+        let blob = img.uint("dataBlob").unwrap() as usize;
+        assert_eq!(img.text("name"), Some(hash));
+        assert_eq!(image_paint.uint("originalImageWidth"), Some(64));
+        assert_eq!(image_paint.uint("originalImageHeight"), Some(32));
+        assert_eq!(image_paint.get("imageScaleMode"), Some(&Value::Enum(1)), "FIT");
+
+        let blobs = msg.array("blobs").unwrap();
+        assert_eq!(blobs.len(), 1);
+        let bytes: Vec<u8> = blobs[blob]
+            .as_message()
+            .unwrap()
+            .array("bytes")
+            .unwrap()
+            .iter()
+            .map(|b| match b {
+                Value::Byte(x) => *x,
+                other => panic!("blob byte: {other:?}"),
+            })
+            .collect();
+        assert_eq!(bytes, vec![0x89, b'P', b'N', b'G']);
+
+        // The photo rect reuses the same blob (no duplicate blob).
+        let photo = nodes
+            .iter()
+            .filter_map(|n| n.as_message())
+            .find(|n| n.text("name") == Some("Photo"))
+            .unwrap();
+        let pfp = photo.array("fillPaints").unwrap();
+        assert_eq!(pfp.len(), 1);
+        let pp = pfp[0].as_message().unwrap();
+        assert_eq!(pp.sub("image").unwrap().uint("dataBlob"), Some(blob as u32));
+        assert_eq!(pp.get("imageScaleMode"), Some(&Value::Enum(2)), "FILL");
+    }
+
+    #[test]
+    fn json_image_and_layers_with_bad_data_are_ignored_not_fatal() {
+        let json = r##"{
+          "images": { "not-a-hash": "AAAA", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "!!!not-base64!!!" },
+          "elements": [
+            { "rect": { "name": "R", "width": 50, "height": 50, "fill": "#ffffff",
+                        "layers": [ { "kind": "image", "hash": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz" },
+                                    { "kind": "unknown" },
+                                    { "kind": "image", "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "width": 10, "height": 10 } ] } }
+          ]
+        }"##;
+        let html = build_from_json(json).expect("bad image entries must not fail the paste");
+        assert!(html.contains("<!--(figma)"));
     }
 
     #[test]

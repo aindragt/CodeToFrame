@@ -108,7 +108,9 @@
   }
 
   async function capture(target, name) {
-    const { scene, stats } = NS.sceneFromElement(target, { name });
+    // Async: images are fetched, hashed (SHA-1) and attached before the scene
+    // is handed to WASM; images that cannot be read are skipped and counted.
+    const { scene, stats } = await NS.captureScene(target, { name });
 
     if (stats.truncated) {
       console.warn(
@@ -127,6 +129,8 @@
       text: stats.text,
       rects: stats.rects,
       skipped: stats.skipped,
+      images: stats.images,
+      imagesSkipped: stats.imagesSkipped,
       truncated: stats.truncated,
     };
   }
@@ -154,7 +158,9 @@
   }
 
   function report(result) {
-    toast(`CodeToFrame: ${result.elements} elemen siap — tekan Ctrl+V di Figma`);
+    const skipped =
+      result.imagesSkipped > 0 ? ` (${result.imagesSkipped} gambar dilewati)` : "";
+    toast(`CodeToFrame: ${result.elements} elemen siap${skipped} — tekan Ctrl+V di Figma`);
   }
 
   function reportError(e) {

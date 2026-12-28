@@ -28,7 +28,9 @@ and the Windows clipboard format. Everything runs locally.
 | CSS `linear-gradient(...)` (angles, `to <side>`, `to <corner>`, 2+ stops, stop alpha) | proven in Figma, measured (interior samples within 6/255 of Chrome; see `STATUS-PASTE.md`) |
 | Drop shadows, multiple shadows, inset shadows (`box-shadow`) | proven in Figma, measured (rounded-rect drop shadows within 6/255; inset interior matches; see known limits for `FRAME` spread) |
 | Composite glyph `i` (signed `i8` byte args in TrueType composite glyphs) | fixed; dot sits over the stem in Figma (x 569..572 for both) |
-| Images (bitmap fills), radial/conic/repeating gradients, dashed or per-side borders | not yet |
+| Images (`<img>`, CSS `background-image: url(...)`): PNG/JPEG/WebP/GIF, `data:` URLs, SVG rasterised, `object-fit` / `background-size` (stretch/fit/cover/tile) | proven in Figma, measured (quadrant colours exact, `contain` letterbox bars `#eef0f4` exact, inline `data:` and SVG circle rendered; see `STATUS-PASTE.md`) |
+| Multi-layer `background-image` (linear gradient over image over solid fill, CSS layer order) | proven in Figma, measured (translucent white gradient over bitmap within 1.5/255; see `STATUS-PASTE.md`) |
+| Radial/conic/repeating gradients, colour hints, dashed or per-side borders | not yet |
 
 "Proven" above means it was pasted into Figma Desktop and the node count was
 measured before and after — and, since a node-count PASS once hid a missing
@@ -134,19 +136,21 @@ what has not. Two rules that came out of getting the measurement wrong first:
   side padding (badges, pills) are centered inside the content box.
 - Boxes carry a solid fill, corner radius and (for uniform solid CSS borders)
   a stroke. Fill alpha (`rgba(..., 0.5)`) becomes paint opacity. Borders that
-  differ per side, dashed/dotted borders and images are not emitted. A rectangle
+  differ per side and dashed/dotted borders are not emitted yet. A rectangle
   with no CSS border no longer inherits the template rectangle's grey border and
   drop shadow, and a box without a background now gets an empty `fillPaints`
   (transparent) instead of a white fill. Paint alpha is stored in
   `paint.opacity` and `authoredColor.c3` with `color.a = 1`, matching Figma's own
   paint encoding (setting both multiplied alpha twice).
-- `linear-gradient(...)` is emitted as a `GRADIENT_LINEAR` paint on top of the
-  solid background (if any): directions (`to right/bottom/...`, corner directions,
-  `<angle>deg`), any number of stops and per-stop alpha are supported. Radial,
-  conic and repeating gradients, colour hints and multi-layer `background-image`
-  are skipped (only the first `linear-gradient` layer is used). The gradient
-  `transform` is computed from the CSS angle and the node's aspect ratio, and
-  stop positions in `px` are converted to fractions.
+- `background-image` is emitted as a stack of paints over the solid background
+  (if any), in CSS layer order (the first CSS layer ends up on top). Supported
+  layers: `linear-gradient(...)` (directions `to right/bottom/...`, corner
+  directions, `<angle>deg`, any number of stops, per-stop alpha) and
+  `url(...)` bitmaps. The gradient `transform` is computed from the CSS angle
+  and the node's aspect ratio, and stop positions in `px` are converted to
+  fractions. Radial, conic and repeating gradients, colour hints inside a
+  gradient and other layer types (`image-set()`, `element()`) are skipped
+  rather than approximated.
 - `box-shadow` is emitted as Figma `DROP_SHADOW` / `INNER_SHADOW` effects:
   CSS `blur` maps to Figma `radius`, CSS `spread` to Figma `spread`, colour alpha
   to the effect colour. `border-radius` shadows use the node radius.
@@ -160,11 +164,21 @@ what has not. Two rules that came out of getting the measurement wrong first:
   Figma at the left/right edges (up to ~24/255, ~2px band). Element edges
   themselves differ by sub-pixel anti-aliasing because the Figma screenshot was
   captured at 71.6% canvas zoom.
-- Images cannot be carried through the clipboard (known limitation, verified by
-  decoding a real Figma clipboard payload): a Figma `IMAGE` paint only references
-  an uploaded bitmap by a 20-byte SHA-1 hash, and bitmaps are uploaded to Figma's
-  servers. CodeToFrame is offline by design, so `<img>` / `background-image: url(...)`
-  are not emitted.
+- Images are embedded in the clipboard payload, not linked: the converter
+  fetches the bytes of every visible `<img>` (`currentSrc`) and every CSS
+  `background-image: url(...)` layer, hashes them with SHA-1 and puts the
+  base64 bytes in the scene's top-level `images` map. The engine appends each
+  used image once to `Message.blobs` and emits a Figma `IMAGE` paint whose
+  `image.hash` is that SHA-1, `image.name` the hex digest and `image.dataBlob`
+  the blob index; Figma Desktop ingests the blob on paste (after Ctrl+A+C the
+  node keeps the hash/name, drops `dataBlob`, and renders the bitmap).
+  `object-fit` / `background-size` map to STRETCH (`fill`, `100% 100%`), FIT
+  (`contain`), FILL (`cover`) and TILE (`repeat`); other explicit sizes fall
+  back to FILL. Limits: same-origin, `data:` and CORS-enabled URLs only — a
+  cross-origin image that refuses CORS is skipped and counted in
+  `stats.imagesSkipped` (reported in the toast); SVG is rasterised to PNG at
+  its intrinsic size; at most 60 images, 2.5 MB per image and 8 MB total.
+  CSS filters, `mask-image`, `border-image` and `image-set()` are not applied.
 
 - Chrome rewrites the clipboard HTML it is given, so the payload always arrives
   with escaped markers. Figma handles it; anything reading the clipboard as a raw

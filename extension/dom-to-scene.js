@@ -198,18 +198,15 @@ function gradientAngle(dir, width, height) {
 }
 
 /**
- * First `linear-gradient(...)` layer of computed `background-image` ->
- * `{ angle, stops: [{ color, position }] }` or null.
+ * One `linear-gradient(...)` layer -> `{ kind: "linear", angle, stops }` or null.
  *
  * Only plain linear gradients are converted; radial/conic/repeating gradients
  * and gradients with non-colour tokens are skipped rather than approximated.
  * Stop colours keep their alpha in an 8-digit hex (`#rrggbbaa`), which is how
  * Figma gradient stops carry transparency.
  */
-function parseLinearGradient(value, width, height) {
-  if (!value || value === "none") return null;
-  const layer = splitTopLevel(value, ",").find((l) => /^linear-gradient\(/i.test(l));
-  if (!layer) return null;
+function parseLinearLayer(layer, width, height) {
+  if (!/^linear-gradient\(/i.test(layer)) return null;
   const open = layer.indexOf("(");
   if (!layer.endsWith(")")) return null;
   const inner = layer.slice(open + 1, -1);
@@ -283,7 +280,309 @@ function parseLinearGradient(value, width, height) {
     prev = p;
     return { color: s.color, position: Math.round(p * 10000) / 10000 };
   });
-  return { angle: round2(angle), stops };
+  return { kind: "linear", angle: round2(angle), stops };
+}
+
+/** First `linear-gradient(...)` layer of computed `background-image`, or null. */
+function parseLinearGradient(value, width, height) {
+  if (!value || value === "none") return null;
+  const layer = splitTopLevel(value, ",").find((l) => /^linear-gradient\(/i.test(l));
+  return layer ? parseLinearLayer(layer, width, height) : null;
+}
+
+/** `url("...")` layer -> the URL with CSS escapes removed, or null. */
+function parseUrlLayer(layer) {
+  const m = /^url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^)\s]*))\s*\)$/i.exec(layer);
+  if (!m) return null;
+  const raw = m[1] ?? m[2] ?? m[3] ?? "";
+  return raw.replace(/\\(.)/g, "$1");
+}
+
+/**
+ * Figma image fit for a CSS `background-size` + `background-repeat` pair:
+ * cover -> FILL, contain -> FIT, 100% 100% -> STRETCH, repeating at natural
+ * size -> TILE. Anything else (explicit px sizes, auto + no-repeat) falls back
+ * to FILL, the closest honest cover of the box.
+ */
+function imageModeFor(size, repeat, width, height) {
+  const s = (size || "").trim().toLowerCase();
+  if (/(^|\s)cover(\s|$)/.test(s)) return "FILL";
+  if (/(^|\s)contain(\s|$)/.test(s)) return "FIT";
+  if (repeat && repeat !== "no-repeat") return "TILE";
+  const parts = s.split(/\s+/).filter(Boolean);
+  if (parts.length === 2) {
+    const pct = parts.every((p) => p === "100%");
+    const pxPair =
+      parts[0].endsWith("px") &&
+      parts[1].endsWith("px") &&
+      Math.abs(parseFloat(parts[0]) - width) < 0.5 &&
+      Math.abs(parseFloat(parts[1]) - height) < 0.5;
+    if (pct || pxPair) return "STRETCH";
+  }
+  return "FILL";
+}
+
+/**
+ * Computed `background-image` (plus size/repeat lists) -> raw layers in CSS
+ * order (first = topmost):
+ *   { kind: "linear", angle, stops }
+ *   { kind: "url", url, mode }
+ * Unsupported layers (radial/conic/repeating gradients, image-set()) are
+ * skipped rather than approximated.
+ */
+function parseBackgroundLayers(style, width, height) {
+  const value = style.backgroundImage;
+  if (!value || value === "none") return [];
+  const layerTexts = splitTopLevel(value, ",");
+  const sizes = splitTopLevel(style.backgroundSize || "", ",");
+  const repeats = splitTopLevel(style.backgroundRepeat || "", ",");
+  const out = [];
+  for (let i = 0; i < layerTexts.length; i++) {
+    const text = layerTexts[i];
+    // Colour hints inside a gradient are skipped by the linear parser; other
+    // gradient kinds are not represented yet.
+    const lin = parseLinearLayer(text, width, height);
+    if (lin) {
+      out.push(lin);
+      continue;
+    }
+    const url = parseUrlLayer(text);
+    if (url) {
+      const size = sizes[i] ?? sizes[sizes.length - 1] ?? "auto";
+      const repeat = (repeats[i] ?? repeats[repeats.length - 1] ?? "repeat").toLowerCase();
+      out.push({ kind: "url", url, mode: imageModeFor(size, repeat, width, height) });
+    }
+  }
+  return out;
+}
+
+/** CSS `object-fit` -> Figma image scale mode for <img> elements. */
+function objectFitMode(fit) {
+  switch ((fit || "").trim().toLowerCase()) {
+    case "contain":
+      return "FIT";
+    case "cover":
+      return "FILL";
+    case "none":
+    case "scale-down":
+      return "FIT";
+    default:
+      return "STRETCH"; // "fill" (the initial value) stretches to the box
+  }
+}
+
+// ---------- image bytes: hash, base64, fetch ----------
+
+/** SHA-1 of a byte array as 40 lowercase hex chars (Figma's image key). */
+function sha1Hex(bytes) {
+  const len = bytes.length;
+  const padded = new Uint8Array((((len + 8) >> 6) + 1) << 6);
+  padded.set(bytes);
+  padded[len] = 0x80;
+  const dv = new DataView(padded.buffer);
+  dv.setUint32(padded.length - 8, Math.floor((len * 8) / 0x100000000));
+  dv.setUint32(padded.length - 4, (len * 8) >>> 0);
+  let h0 = 0x67452301, h1 = 0xefcdab89, h2 = 0x98badcfe, h3 = 0x10325476, h4 = 0xc3d2e1f0;
+  const w = new Uint32Array(80);
+  for (let off = 0; off < padded.length; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4);
+    for (let i = 16; i < 80; i++) {
+      const x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
+      w[i] = (x << 1) | (x >>> 31);
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4;
+    for (let i = 0; i < 80; i++) {
+      let f, k;
+      if (i < 20) { f = (b & c) | (~b & d); k = 0x5a827999; }
+      else if (i < 40) { f = b ^ c ^ d; k = 0x6ed9eba1; }
+      else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdc; }
+      else { f = b ^ c ^ d; k = 0xca62c1d6; }
+      const t = ((((a << 5) | (a >>> 27)) >>> 0) + f + e + k + w[i]) >>> 0;
+      e = d; d = c; c = ((b << 30) | (b >>> 2)) >>> 0; b = a; a = t;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0; h4 = (h4 + e) >>> 0;
+  }
+  return [h0, h1, h2, h3, h4].map((v) => v.toString(16).padStart(8, "0")).join("");
+}
+
+function bytesToBase64(bytes) {
+  let out = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    out += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(out);
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function parseDataUrl(url) {
+  const m = /^data:([^,]*?),(.*)$/is.exec(url);
+  if (!m) return null;
+  const meta = m[1].split(";");
+  const isB64 = meta.length > 1 && meta[meta.length - 1].trim().toLowerCase() === "base64";
+  const mime = (meta[0] || "").trim().toLowerCase();
+  try {
+    const bytes = isB64
+      ? base64ToBytes(m[2].replace(/\s+/g, ""))
+      : new TextEncoder().encode(decodeURIComponent(m[2]));
+    return { bytes, mime };
+  } catch {
+    return null;
+  }
+}
+
+function looksLikeSvg(bytes) {
+  const head = new TextDecoder("utf-8", { fatal: false })
+    .decode(bytes.subarray(0, 512))
+    .trimStart()
+    .toLowerCase();
+  return head.startsWith("<svg") || (head.startsWith("<?xml") && head.includes("<svg"));
+}
+
+/** Decode the image in a Blob/URL to learn its intrinsic pixel size. */
+function measureImage(src) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+function rasterizeSvg(src) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const width = img.naturalWidth || 300;
+      const height = img.naturalHeight || 150;
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(width));
+        canvas.height = Math.max(1, Math.round(height));
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(async (blob) => {
+          if (!blob) return resolve(null);
+          resolve({ bytes: new Uint8Array(await blob.arrayBuffer()), width: canvas.width, height: canvas.height });
+        }, "image/png");
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+const MAX_IMAGE_BYTES = 2_500_000;
+const MAX_TOTAL_IMAGE_BYTES = 8_000_000;
+const MAX_IMAGE_COUNT = 60;
+
+/**
+ * URLs that would become image layers under `root`: every visible <img>
+ * (currentSrc, the srcset pick the browser actually shows) and every
+ * `url(...)` layer of computed background-image.
+ */
+function collectImageUrls(root) {
+  const win = root.ownerDocument.defaultView;
+  const out = [];
+  const seen = new Set();
+  const add = (u) => {
+    if (u && !seen.has(u) && out.length < MAX_IMAGE_COUNT) {
+      seen.add(u);
+      out.push(u);
+    }
+  };
+  const visit = (el) => {
+    if (!el || el.nodeType !== 1) return;
+    if (SKIP_TAGS.has(el.tagName)) return;
+    if (el.tagName === "IMG") {
+      const url = el.currentSrc || el.src;
+      if (url && el.complete && el.naturalWidth > 0) add(url);
+    }
+    const cs = win.getComputedStyle(el);
+    if (cs && cs.backgroundImage && cs.backgroundImage.includes("url(")) {
+      for (const l of splitTopLevel(cs.backgroundImage, ",")) {
+        const u = parseUrlLayer(l);
+        if (u) add(u);
+      }
+    }
+    for (const c of el.children) visit(c);
+  };
+  visit(root);
+  return out;
+}
+
+/**
+ * Fetch image bytes for `urls`, hash them (SHA-1) and prepare the payload:
+ *   { byUrl: Map<url, { hash, width, height }>, data: { hash: base64 } }
+ *
+ * Same-origin, data: and CORS-enabled responses work; a cross-origin image
+ * that refuses CORS cannot be read from a content script and is skipped (the
+ * element keeps its box/fill, just without the bitmap). SVG is rasterised to
+ * PNG at its natural size because Figma image fills want a bitmap.
+ */
+async function loadImages(urls) {
+  const byUrl = new Map();
+  const data = {};
+  let total = 0;
+  const loaded = new Map(); // hash -> { hash, width, height }
+  for (const url of urls) {
+    try {
+      const fromData = url.startsWith("data:") ? parseDataUrl(url) : null;
+      let bytes, mime, width, height;
+      if (fromData) {
+        bytes = fromData.bytes;
+        mime = fromData.mime;
+      } else {
+        const res = await fetch(url, { credentials: "omit" });
+        if (!res.ok) continue;
+        mime = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+        if (mime && !mime.startsWith("image/") && mime !== "application/octet-stream") continue;
+        bytes = new Uint8Array(await res.arrayBuffer());
+      }
+      if (!bytes || bytes.length === 0) continue;
+
+      let dims;
+      if (mime === "image/svg+xml" || looksLikeSvg(bytes)) {
+        const blobUrl = URL.createObjectURL(new Blob([bytes], { type: "image/svg+xml" }));
+        try {
+          const raster = await rasterizeSvg(blobUrl);
+          if (!raster) continue;
+          bytes = raster.bytes;
+          dims = { width: raster.width, height: raster.height };
+        } finally {
+          URL.revokeObjectURL(blobUrl);
+        }
+      } else {
+        const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mime || "application/octet-stream" }));
+        try {
+          dims = await measureImage(blobUrl);
+        } finally {
+          URL.revokeObjectURL(blobUrl);
+        }
+        if (!dims || !(dims.width > 0) || !(dims.height > 0)) continue;
+      }
+
+      if (bytes.length > MAX_IMAGE_BYTES || total + bytes.length > MAX_TOTAL_IMAGE_BYTES) continue;
+      const hash = sha1Hex(bytes);
+      total += bytes.length;
+      const entry = { hash, width: dims.width, height: dims.height };
+      loaded.set(hash, entry);
+      if (!data[hash]) data[hash] = bytesToBase64(bytes);
+      byUrl.set(url, entry);
+    } catch {
+      // Network error, CORS refusal or undecodable bytes: skip this image.
+    }
+  }
+  return { byUrl, data };
 }
 
 function toHex(r, g, b) {
@@ -357,6 +656,9 @@ function isVisible(el, style) {
  */
 function isInlineTextLike(el, win) {
   if (el.tagName === "BR" || SKIP_TAGS.has(el.tagName)) return true;
+  // A replaced element (an <img> is display:inline by default) is its own box,
+  // never text to fold into the parent run.
+  if (el.tagName === "IMG") return false;
   const style = win.getComputedStyle(el);
   if (style.display === "none") return true;
   if (!style.display.startsWith("inline")) return false;
@@ -447,7 +749,40 @@ function sceneFromElement(root, options = {}) {
   const originX = rootRect.left + win.scrollX;
   const originY = rootRect.top + win.scrollY;
 
-  const stats = { elements: 0, text: 0, rects: 0, skipped: 0, truncated: false };
+  const stats = {
+    elements: 0,
+    text: 0,
+    rects: 0,
+    skipped: 0,
+    images: 0,
+    imagesSkipped: 0,
+    truncated: false,
+  };
+  // Images loaded ahead of time (see loadImages): byUrl maps a URL to its
+  // hash + intrinsic size, data maps a hash to the base64 file bytes. Without
+  // a bank, image layers are dropped (and counted in stats.imagesSkipped).
+  const bank = options.images || null;
+  const usedHashes = new Set();
+
+  /** Raw background layers -> scene layers; url layers need loaded bytes. */
+  function resolveLayers(rawLayers) {
+    const out = [];
+    for (const layer of rawLayers) {
+      if (layer.kind === "url") {
+        const img = bank && bank.byUrl ? bank.byUrl.get(layer.url) : null;
+        if (!img) {
+          stats.imagesSkipped++;
+          continue;
+        }
+        usedHashes.add(img.hash);
+        stats.images++;
+        out.push({ kind: "image", hash: img.hash, width: img.width, height: img.height, mode: layer.mode });
+      } else {
+        out.push(layer);
+      }
+    }
+    return out;
+  }
 
   const at = (pageX, pageY) => ({
     x: Math.round((pageX - originX) * 100) / 100,
@@ -486,13 +821,41 @@ function sceneFromElement(root, options = {}) {
     const text = ownText(el, win);
     const border = uniformBorder(style);
     const opacity = style.opacity !== "" ? Number(style.opacity) : 1;
-    const gradient = parseLinearGradient(style.backgroundImage, width, height);
+    let layers = resolveLayers(parseBackgroundLayers(style, width, height));
     const shadows = parseShadows(style.boxShadow);
+
+    // <img>: the element's own bitmap is its paint. Figma needs the bytes; an
+    // image that could not be loaded (CORS, 404, not decoded yet) is skipped
+    // rather than replaced by a grey box, unless the element has its own
+    // visible box styling.
+    if (el.tagName === "IMG") {
+      const url = el.currentSrc || el.src;
+      const img = url && bank && bank.byUrl ? bank.byUrl.get(url) : null;
+      if (img) {
+        usedHashes.add(img.hash);
+        layers = [{
+          kind: "image",
+          hash: img.hash,
+          width: img.width,
+          height: img.height,
+          mode: objectFitMode(style.objectFit),
+        }];
+        stats.images++;
+      } else {
+        stats.imagesSkipped++;
+        if (!bg && !radius && !border && shadows.length === 0 && style.backgroundImage === "none") {
+          stats.skipped++;
+          return null;
+        }
+      }
+    }
+
     const hasBox =
       bg ||
       radius > 0 ||
       border ||
       shadows.length > 0 ||
+      layers.length > 0 ||
       style.backgroundImage !== "none";
     // Inline children are folded into `text` above, so they must not also be
     // converted separately (that would emit the same words twice).
@@ -550,7 +913,7 @@ function sceneFromElement(root, options = {}) {
           fill: hexWithAlpha(bg),
           radius,
           ...(border ? { stroke: border.color, strokeWidth: border.width } : {}),
-          ...(gradient ? { gradient } : {}),
+          ...(layers.length > 0 ? { layers } : {}),
           ...(shadows.length > 0 ? { shadows } : {}),
           ...(opacity < 1 ? { opacity } : {}),
         },
@@ -567,7 +930,7 @@ function sceneFromElement(root, options = {}) {
         fill: hexWithAlpha(bg),
         radius,
         ...(border ? { stroke: border.color, strokeWidth: border.width } : {}),
-        ...(gradient ? { gradient } : {}),
+        ...(layers.length > 0 ? { layers } : {}),
         ...(shadows.length > 0 ? { shadows } : {}),
         ...(opacity < 1 ? { opacity } : {}),
         children: children.map((c) => shiftInto(c, pos, originX, originY)),
@@ -732,14 +1095,23 @@ function sceneFromElement(root, options = {}) {
   const rootStyle = win.getComputedStyle(root);
   const rootWidth = round2(rootRect.width) || 1;
   const rootHeight = round2(rootRect.height) || 1;
-  const rootGradient = parseLinearGradient(rootStyle.backgroundImage, rootWidth, rootHeight);
+  const rootLayers = resolveLayers(parseBackgroundLayers(rootStyle, rootWidth, rootHeight));
   const rootShadows = parseShadows(rootStyle.boxShadow);
   // The root is the surface being captured; keep white only when it has none.
   const rootFill = hexWithAlpha(parseColor(rootStyle.backgroundColor)) ?? "#ffffff";
   const name = options.name || root.getAttribute?.("data-name") || labelFor(root);
 
+  // Only the images the scene actually references travel with it.
+  const images = {};
+  if (bank && bank.data) {
+    for (const hash of usedHashes) {
+      if (bank.data[hash]) images[hash] = bank.data[hash];
+    }
+  }
+
   const scene = {
     name,
+    ...(Object.keys(images).length > 0 ? { images } : {}),
     elements: [
       {
         frame: {
@@ -749,7 +1121,7 @@ function sceneFromElement(root, options = {}) {
           x: 0,
           y: 0,
           fill: rootFill,
-          ...(rootGradient ? { gradient: rootGradient } : {}),
+          ...(rootLayers.length > 0 ? { layers: rootLayers } : {}),
           ...(rootShadows.length > 0 ? { shadows: rootShadows } : {}),
           children: rootChildren,
         },
@@ -760,7 +1132,21 @@ function sceneFromElement(root, options = {}) {
   return { scene, stats };
   }
 
+  /**
+   * Full capture pipeline: collect image URLs under `root`, load their bytes,
+   * then build the scene. Async because image bytes have to be fetched.
+   */
+  async function captureScene(root, options = {}) {
+    const urls = options.images ? [] : collectImageUrls(root);
+    const bank = options.images || (await loadImages(urls));
+    return sceneFromElement(root, { ...options, images: bank });
+  }
+
   NS.sceneFromElement = sceneFromElement;
+  NS.captureScene = captureScene;
+  NS.collectImageUrls = collectImageUrls;
+  NS.loadImages = loadImages;
+  NS.sha1Hex = sha1Hex;
   NS.parseColor = parseColor;
 })();
 

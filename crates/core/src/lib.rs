@@ -23,8 +23,8 @@ pub use kiwi::{Codec, Message, Value};
 
 pub use scene::text::TextSpec;
 pub use scene::{
-    Builder, Element, Frame, GradientStop, Guid, LinearGradient, Rect, Rgba, Scene, Shadow,
-    Templates,
+    BackgroundLayer, Builder, Element, Frame, GradientStop, Guid, ImageFill, ImageScaleMode,
+    LinearGradient, Rect, Rgba, Scene, Shadow, Templates,
 };
 
 // `PasteOptions` is declared below in this module.
@@ -52,12 +52,15 @@ pub fn build_paste(scene: &Scene, templates: &Templates) -> Result<PasteOutput> 
 }
 
 /// Controls that matter for whether Figma accepts the payload.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct PasteOptions {
     /// Session id for authored guids. `None` = random.
     pub session_id: Option<u32>,
     /// First localID to hand out. `None` = 1.
     pub local_id_base: Option<u32>,
+    /// Image bytes keyed by lowercase SHA-1 hex. Image layers reference these
+    /// by hash; only images a layer actually uses are written into `blobs`.
+    pub images: Vec<(String, Vec<u8>)>,
 }
 
 /// Same as [`build_paste`], pinned to a session id.
@@ -71,7 +74,7 @@ pub fn build_paste_with_session(
         templates,
         PasteOptions {
             session_id,
-            local_id_base: None,
+            ..Default::default()
         },
     )
 }
@@ -82,7 +85,7 @@ pub fn build_paste_with_options(
     templates: &Templates,
     options: PasteOptions,
 ) -> Result<PasteOutput> {
-    let mut builder = Builder::new(templates.clone());
+    let mut builder = Builder::new(templates.clone()).with_images(options.images);
     if let Some(session) = options.session_id {
         builder = builder.with_session(session);
     }

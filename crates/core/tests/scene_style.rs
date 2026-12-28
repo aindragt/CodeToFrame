@@ -3,8 +3,8 @@
 
 use codeframe_core::kiwi::{Message, Value};
 use codeframe_core::scene::{
-    css_gradient_transform, Builder, Element, Frame, GradientStop, LinearGradient, Rgba, Rect,
-    Scene, Shadow, Templates,
+    css_gradient_transform, BackgroundLayer, Builder, Element, Frame, GradientStop, ImageFill,
+    ImageScaleMode, LinearGradient, Rgba, Rect, Scene, Shadow, Templates,
 };
 
 fn build(elements: Vec<Element>) -> Vec<codeframe_core::kiwi::Message> {
@@ -21,7 +21,7 @@ fn rect_el(fill: Option<Rgba>, stroke: Option<Rgba>, stroke_width: f32, opacity:
         size: (100.0, 40.0),
         position: (0.0, 0.0),
         fill,
-        gradient: None,
+        backgrounds: vec![],
         shadows: vec![],
         radius: 6.0,
         stroke,
@@ -71,7 +71,7 @@ fn frame_border_added_only_when_present() {
         size: (50.0, 50.0),
         position: (0.0, 0.0),
         fill: None,
-        gradient: None,
+        backgrounds: vec![],
         shadows: vec![],
         radius: 0.0,
         stroke: None,
@@ -165,13 +165,13 @@ fn rect_gradient_and_shadows_emit_figma_paints_and_effects() {
         size: (200.0, 100.0),
         position: (0.0, 0.0),
         fill: Some(Rgba::rgb(1.0, 0.0, 0.0)),
-        gradient: Some(LinearGradient {
+        backgrounds: vec![BackgroundLayer::Linear(LinearGradient {
             angle_deg: 90.0,
             stops: vec![
                 GradientStop { color: Rgba::rgba(1.0, 0.0, 0.0, 0.5), position: 0.0 },
                 GradientStop { color: Rgba::rgb(0.0, 0.0, 1.0), position: 1.0 },
             ],
-        }),
+        })],
         shadows: vec![
             Shadow {
                 offset_x: 0.0,
@@ -243,7 +243,7 @@ fn frame_gets_effects_only_when_it_has_shadows() {
         size: (50.0, 50.0),
         position: (0.0, 0.0),
         fill: None,
-        gradient: None,
+        backgrounds: vec![],
         shadows: vec![],
         radius: 0.0,
         stroke: None,
@@ -273,6 +273,154 @@ fn frame_gets_effects_only_when_it_has_shadows() {
     assert!(approx(as_obj(&fx[0]).float("radius"), 2.0));
 }
 
+fn build_with_images(
+    elements: Vec<Element>,
+    images: Vec<(String, Vec<u8>)>,
+) -> (Vec<codeframe_core::kiwi::Message>, Vec<Vec<u8>>) {
+    let mut b = Builder::new(Templates::bundled().unwrap()).with_images(images);
+    let (nodes, _) = b
+        .build(&Scene { name: "t".into(), elements })
+        .expect("build nodes");
+    let blobs = b.blobs.clone();
+    (nodes, blobs)
+}
+
+const IMG_HASH: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn image_rect(name: &str, hash_hex: &str, mode: ImageScaleMode) -> Element {
+    let mut hash = [0u8; 20];
+    for (i, slot) in hash.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&hash_hex[i * 2..i * 2 + 2], 16).unwrap();
+    }
+    Element::Rect(Rect {
+        name: name.into(),
+        size: (80.0, 40.0),
+        position: (0.0, 0.0),
+        fill: None,
+        backgrounds: vec![BackgroundLayer::Image(ImageFill {
+            hash,
+            width: 640,
+            height: 480,
+            scale_mode: mode,
+        })],
+        shadows: vec![],
+        radius: 0.0,
+        stroke: None,
+        stroke_width: 1.0,
+        opacity: 1.0,
+    })
+}
+
+#[test]
+fn image_layer_emits_image_paint_pointing_at_its_blob() {
+    let bytes = vec![0x89u8, b'P', b'N', b'G', 1, 2, 3, 4];
+    let (nodes, blobs) = build_with_images(
+        vec![
+            image_rect("pic", IMG_HASH, ImageScaleMode::Fill),
+            // Second use of the same image: same blob index, no second blob.
+            image_rect("pic2", IMG_HASH, ImageScaleMode::Stretch),
+        ],
+        vec![(IMG_HASH.to_string(), bytes.clone())],
+    );
+    assert_eq!(blobs.len(), 1, "one blob per image even when used twice");
+    assert_eq!(blobs[0], bytes);
+
+    let pic = nodes.iter().find(|n| n.text("name") == Some("pic")).unwrap();
+    let fp = arr(pic.get("fillPaints").unwrap());
+    assert_eq!(fp.len(), 1, "no solid fill, just the image");
+    let p = as_obj(&fp[0]);
+    assert_eq!(kind(p.get("type").unwrap()), 5, "IMAGE paint");
+    let img = as_obj(p.get("image").unwrap());
+    assert_eq!(img.uint("dataBlob"), Some(0), "dataBlob indexes msg.blobs");
+    assert_eq!(
+        img.text("name"),
+        Some(IMG_HASH),
+        "image name is the SHA-1 hex"
+    );
+    let hash = arr(img.get("hash").unwrap());
+    assert_eq!(hash.len(), 20);
+    assert_eq!(hash[0], Value::Byte(0x01));
+    let thumb = as_obj(p.get("imageThumbnail").unwrap());
+    assert_eq!(thumb.uint("dataBlob"), Some(0));
+    assert_eq!(kind(p.get("imageScaleMode").unwrap()), 2, "FILL = 2");
+    assert_eq!(p.uint("originalImageWidth"), Some(640));
+    assert_eq!(p.uint("originalImageHeight"), Some(480));
+    let t = as_obj(p.get("transform").unwrap());
+    assert!(approx(t.float("m00"), 1.0) && approx(t.float("m11"), 1.0));
+
+    let pic2 = nodes.iter().find(|n| n.text("name") == Some("pic2")).unwrap();
+    let p2 = as_obj(&arr(pic2.get("fillPaints").unwrap())[0]);
+    assert_eq!(kind(p2.get("imageScaleMode").unwrap()), 0, "STRETCH = 0");
+    let img2 = as_obj(p2.get("image").unwrap());
+    assert_eq!(img2.uint("dataBlob"), Some(0));
+
+    for (mode, want) in [
+        (ImageScaleMode::Stretch, 0),
+        (ImageScaleMode::Fit, 1),
+        (ImageScaleMode::Fill, 2),
+        (ImageScaleMode::Tile, 3),
+    ] {
+        let (nodes, _) = build_with_images(
+            vec![image_rect("m", IMG_HASH, mode)],
+            vec![(IMG_HASH.to_string(), bytes.clone())],
+        );
+        let m = nodes.iter().find(|n| n.text("name") == Some("m")).unwrap();
+        let p = as_obj(&arr(m.get("fillPaints").unwrap())[0]);
+        assert_eq!(kind(p.get("imageScaleMode").unwrap()), want, "{mode:?}");
+    }
+}
+
+#[test]
+fn image_layer_without_registered_bytes_is_dropped() {
+    let (nodes, blobs) = build_with_images(vec![image_rect("gone", IMG_HASH, ImageScaleMode::Fill)], vec![]);
+    let gone = nodes.iter().find(|n| n.text("name") == Some("gone")).unwrap();
+    assert!(arr(gone.get("fillPaints").unwrap()).is_empty(), "no paint for a missing image");
+    assert!(blobs.is_empty());
+}
+
+#[test]
+fn background_layers_are_painted_bottom_first_above_the_solid_fill() {
+    // CSS order: image on top of gradient on top of solid fill.
+    let bytes = vec![1u8, 2, 3];
+    let rect = Rect {
+        name: "stack".into(),
+        size: (100.0, 100.0),
+        position: (0.0, 0.0),
+        fill: Some(Rgba::WHITE),
+        backgrounds: vec![
+            BackgroundLayer::Image(ImageFill {
+                hash: [0xab; 20],
+                width: 10,
+                height: 10,
+                scale_mode: ImageScaleMode::Fill,
+            }),
+            BackgroundLayer::Linear(LinearGradient {
+                angle_deg: 90.0,
+                stops: vec![
+                    GradientStop { color: Rgba::BLACK, position: 0.0 },
+                    GradientStop { color: Rgba::WHITE, position: 1.0 },
+                ],
+            }),
+        ],
+        shadows: vec![],
+        radius: 0.0,
+        stroke: None,
+        stroke_width: 1.0,
+        opacity: 1.0,
+    };
+    let (nodes, blobs) = build_with_images(
+        vec![Element::Rect(rect)],
+        vec![("abababababababababababababababababababab".to_string(), bytes)],
+    );
+    assert_eq!(blobs.len(), 1);
+    let n = nodes.iter().find(|n| n.text("name") == Some("stack")).unwrap();
+    let fp = arr(n.get("fillPaints").unwrap());
+    assert_eq!(fp.len(), 3, "solid, gradient, image");
+    assert_eq!(kind(as_obj(&fp[0]).get("type").unwrap()), 0);
+    assert_eq!(kind(as_obj(&fp[1]).get("type").unwrap()), 1, "gradient below image");
+    assert_eq!(kind(as_obj(&fp[2]).get("type").unwrap()), 5, "image on top");
+}
+
 #[test]
 fn gradient_with_fewer_than_two_stops_is_dropped() {
     let rect = Rect {
@@ -280,10 +428,10 @@ fn gradient_with_fewer_than_two_stops_is_dropped() {
         size: (100.0, 40.0),
         position: (0.0, 0.0),
         fill: Some(Rgba::WHITE),
-        gradient: Some(LinearGradient {
+        backgrounds: vec![BackgroundLayer::Linear(LinearGradient {
             angle_deg: 90.0,
             stops: vec![GradientStop { color: Rgba::BLACK, position: 0.0 }],
-        }),
+        })],
         shadows: vec![],
         radius: 0.0,
         stroke: None,

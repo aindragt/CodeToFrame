@@ -39,10 +39,35 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
   <div id="gradcorner" style="width: 200px; height: 100px; background-image: linear-gradient(to bottom right, red, blue 75%, green);"></div>
   <div id="graddefault" style="width: 100px; height: 50px; background-image: linear-gradient(to bottom, red 0%, blue 100%);"></div>
   <div id="radial" style="width: 100px; height: 40px; background-image: radial-gradient(red, blue);"></div>
+  <div id="imgs">
+    <img id="img1" src="/pixel.png" style="width: 40px; height: 30px; object-fit: contain;">
+    <img id="img2" src="/pixel.png" style="width: 40px; height: 30px;">
+    <img id="imgbroken" src="/missing.png" style="width: 40px; height: 30px;">
+    <img id="imgbg" src="/pixel.png" style="width: 20px; height: 20px; background: #ff0000;">
+    <div id="bgcover" style="width: 120px; height: 60px; background-image: url('/pixel.png'); background-size: cover; background-repeat: no-repeat;"></div>
+    <div id="bgtile" style="width: 120px; height: 60px; background-image: url('/pixel.png');"></div>
+    <div id="bgstretch" style="width: 120px; height: 60px; background-image: url('/pixel.png'); background-size: 100% 100%; background-repeat: no-repeat;"></div>
+    <div id="bgstack" style="width: 120px; height: 60px; background-color: #102030; background-image: linear-gradient(to right, rgba(255,0,0,0.5), rgba(0,0,255,0.5)), url('/pixel.png'); background-size: 100% 100%, contain; background-repeat: no-repeat;"></div>
   </div>
 </body></html>`;
 
+// 1x1 white PNG used by the image fixtures.
+const PIXEL_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64"
+);
+
 const server = http.createServer((req, res) => {
+  if (req.url === "/pixel.png") {
+    res.writeHead(200, { "content-type": "image/png" });
+    res.end(PIXEL_PNG);
+    return;
+  }
+  if (req.url !== "/") {
+    res.writeHead(404, { "content-type": "text/plain" });
+    res.end("not found");
+    return;
+  }
   res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
   res.end(PAGE);
 });
@@ -117,10 +142,12 @@ try {
 
   const src = fs.readFileSync(path.join(ROOT, "extension/dom-to-scene.js"), "utf8");
   await evalJs(`${src}; true`);
-  const results = await evalJs(`(() => {
+  const results = await evalJs(`(async () => {
     const win = window;
     const grab = (sel) => win.CodeToFrame.sceneFromElement(document.querySelector(sel)).scene;
     const texts = (s) => JSON.stringify(s).match(/"characters":"[^"]*"/g) || [];
+    await new Promise((res) => { const i = new Image(); i.onload = res; i.onerror = res; i.src = "/pixel.png"; });
+    const imgs = await win.CodeToFrame.captureScene(document.querySelector("#imgs"), {});
     return {
       p1: grab("#p1"),
       li1: grab("#li1"),
@@ -131,6 +158,9 @@ try {
       gradcorner: grab("#gradcorner"),
       graddefault: grab("#graddefault"),
       radial: grab("#radial"),
+      imgs: imgs.scene,
+      imgStats: imgs.stats,
+      sha1abc: win.CodeToFrame.sha1Hex(new TextEncoder().encode("abc")),
       all: texts,
     };
   })()`);
@@ -186,31 +216,69 @@ try {
   // grab() makes the element the root frame, so its own box styles live there.
   const grad = results.grad.elements[0].frame;
   assert(grad.fill === "#ff0000", `solid fill under gradient lost: ${grad.fill}`);
-  assert(grad.gradient && grad.gradient.angle === 135, `gradient angle wrong: ${JSON.stringify(grad.gradient)}`);
-  assert(grad.gradient.stops.length === 3, `gradient stops: ${JSON.stringify(grad.gradient.stops)}`);
-  assert(grad.gradient.stops[0].color === "#ff000080" && grad.gradient.stops[0].position === 0.1, `stop 0: ${JSON.stringify(grad.gradient.stops[0])}`);
-  assert(grad.gradient.stops[1].color === "#00ff00" && grad.gradient.stops[1].position === 0.5, `stop 1: ${JSON.stringify(grad.gradient.stops[1])}`);
-  assert(grad.gradient.stops[2].position === 1, `stop 2: ${JSON.stringify(grad.gradient.stops[2])}`);
+  assert(Array.isArray(grad.layers) && grad.layers.length === 1, `gradient layers wrong: ${JSON.stringify(grad.layers)}`);
+  const g0 = grad.layers[0];
+  assert(g0.kind === "linear" && g0.angle === 135, `gradient angle wrong: ${JSON.stringify(g0)}`);
+  assert(g0.stops.length === 3, `gradient stops: ${JSON.stringify(g0.stops)}`);
+  assert(g0.stops[0].color === "#ff000080" && g0.stops[0].position === 0.1, `stop 0: ${JSON.stringify(g0.stops[0])}`);
+  assert(g0.stops[1].color === "#00ff00" && g0.stops[1].position === 0.5, `stop 1: ${JSON.stringify(g0.stops[1])}`);
+  assert(g0.stops[2].position === 1, `stop 2: ${JSON.stringify(g0.stops[2])}`);
   assert(grad.shadows.length === 2, `shadows: ${JSON.stringify(grad.shadows)}`);
   const [s0, s1] = grad.shadows;
   assert(s0.x === 0 && s0.y === 4 && s0.blur === 6 && s0.spread === -1 && s0.color === "#0000001a" && !s0.inset, `shadow 0: ${JSON.stringify(s0)}`);
   assert(s1.x === 0 && s1.y === 2 && s1.blur === 4 && s1.spread === 0 && s1.inset === true, `shadow 1: ${JSON.stringify(s1)}`);
 
   const gc = results.gradcorner.elements[0].frame;
-  assert(gc.gradient && Math.abs(gc.gradient.angle - (180 - Math.atan2(100, 200) * 180 / Math.PI)) < 0.02,
-    `corner gradient angle: ${JSON.stringify(gc.gradient)}`);
-  assert(gc.gradient.stops.length === 3 && gc.gradient.stops[1].position === 0.75, `corner stops: ${JSON.stringify(gc.gradient.stops)}`);
+  const gc0 = gc.layers && gc.layers[0];
+  assert(gc0 && gc0.kind === "linear" && Math.abs(gc0.angle - (180 - Math.atan2(100, 200) * 180 / Math.PI)) < 0.02,
+    `corner gradient angle: ${JSON.stringify(gc.layers)}`);
+  assert(gc0.stops.length === 3 && gc0.stops[1].position === 0.75, `corner stops: ${JSON.stringify(gc0.stops)}`);
 
   // Chrome serialises `to bottom` as a gradient with no direction token; it
   // must parse as the 180deg default rather than being mistaken for a stop.
   const gd = results.graddefault.elements[0].frame;
-  assert(gd.gradient && gd.gradient.angle === 180 && gd.gradient.stops.length === 2,
-    `default-direction gradient: ${JSON.stringify(gd.gradient)}`);
+  const gd0 = gd.layers && gd.layers[0];
+  assert(gd0 && gd0.kind === "linear" && gd0.angle === 180 && gd0.stops.length === 2,
+    `default-direction gradient: ${JSON.stringify(gd.layers)}`);
 
   const radial = results.radial.elements[0].frame;
-  assert(!radial.gradient && !radial.shadows, `radial gradient must be skipped, got ${JSON.stringify(radial)}`);
+  assert(!radial.layers && !radial.shadows, `radial gradient must still be skipped, got ${JSON.stringify(radial)}`);
 
-  console.log("PASS dom-convert-test: inline text kept once, nested list kept, badge centered, baseline measured, shadows + linear gradients parsed");
+  // Images: SHA-1 hashing matches the known "abc" vector; <img> and CSS url()
+  // layers resolve to image layers carrying the hash + intrinsic size, and the
+  // bytes travel once in scene.images keyed by that hash.
+  assert(results.sha1abc === "a9993e364706816aba3e25717850c26c9cd0d89d", `sha1("abc") = ${results.sha1abc}`);
+  const crypto = await import("node:crypto");
+  const pixelHash = crypto.createHash("sha1").update(PIXEL_PNG).digest("hex");
+  const imgKids = results.imgs.elements[0].frame.children;
+  const byChildName = (name) => (imgKids.map((c) => c.rect || c.frame).find((n) => n && n.name === name));
+  const img1 = byChildName("img#img1");
+  assert(img1 && img1.layers && img1.layers.length === 1, `img#img1 missing image layer: ${JSON.stringify(img1)}`);
+  assert(img1.layers[0].kind === "image" && img1.layers[0].hash === pixelHash && img1.layers[0].width === 1 && img1.layers[0].height === 1,
+    `img#img1 layer: ${JSON.stringify(img1.layers)}`);
+  assert(img1.layers[0].mode === "FIT", `object-fit: contain must be FIT, got ${img1.layers[0].mode}`);
+  const img2 = byChildName("img#img2");
+  assert(img2.layers[0].mode === "STRETCH", `object-fit: fill (default) must be STRETCH, got ${img2.layers[0].mode}`);
+  assert(!byChildName("img#imgbroken"), `broken <img> with no box styling should be skipped: ${JSON.stringify(byChildName("img#imgbroken"))}`);
+  const imgbg = byChildName("img#imgbg");
+  assert(imgbg && imgbg.fill === "#ff0000" && imgbg.layers[0].hash === pixelHash, `styled broken/valid img box: ${JSON.stringify(imgbg)}`);
+  const bgcover = byChildName("div#bgcover");
+  assert(bgcover && bgcover.layers[0].kind === "image" && bgcover.layers[0].mode === "FILL" && bgcover.layers[0].hash === pixelHash,
+    `background cover layer: ${JSON.stringify(bgcover)}`);
+  const bgtile = byChildName("div#bgtile");
+  assert(bgtile && bgtile.layers[0].mode === "TILE", `default repeat must be TILE, got ${JSON.stringify(bgtile && bgtile.layers)}`);
+  const bgstretch = byChildName("div#bgstretch");
+  assert(bgstretch && bgstretch.layers[0].mode === "STRETCH", `100% 100% must be STRETCH, got ${JSON.stringify(bgstretch && bgstretch.layers)}`);
+  const bgstack = byChildName("div#bgstack");
+  assert(bgstack && bgstack.fill === "#102030" && bgstack.layers.length === 2 &&
+    bgstack.layers[0].kind === "linear" && bgstack.layers[1].kind === "image" && bgstack.layers[1].mode === "FIT",
+    `multi-layer background (CSS order kept): ${JSON.stringify(bgstack)}`);
+  assert(results.imgStats.images === 7 && results.imgStats.imagesSkipped === 1,
+    `image stats: ${JSON.stringify(results.imgStats)}`);
+  assert(Object.keys(results.imgs.images || {}).length === 1 && results.imgs.images[pixelHash] === PIXEL_PNG.toString("base64"),
+    `scene.images must carry the PNG bytes once: ${Object.keys(results.imgs.images || {})}`);
+
+  console.log("PASS dom-convert-test: inline text kept once, nested list kept, badge centered, baseline measured, shadows + linear gradients + background layers + images parsed");
   code = 0;
 } catch (e) {
   console.error("FAIL:", e.message);
