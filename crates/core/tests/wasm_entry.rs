@@ -63,3 +63,17 @@ fn frame_with_one_text() {
     assert_eq!(status, 0, "build failed: {text}");
     assert!(text.contains("<!--(figma)"));
 }
+
+#[test]
+fn rounded_frame_with_bold_text() {
+    // A badge: rounded frame that owns its label. The label has no font bytes,
+    // only a CSS weight, so this also covers bundled weight selection.
+    let white = concat!("#", "ffffff");
+    let black = concat!("#", "000000");
+    let json = format!(
+        r#"{{"name":"Card","elements":[{{"frame":{{"name":"span.badge","width":85,"height":36,"x":0,"y":0,"fill":"{white}","radius":18,"children":[{{"text":{{"characters":"Extension","x":8,"y":8,"size":13,"weight":700,"fill":"{black}"}}}}]}}}}]}}"#
+    );
+    let (status, text) = build(&json);
+    assert_eq!(status, 0, "build failed: {text}");
+    assert!(text.contains("<!--(figma)"));
+}

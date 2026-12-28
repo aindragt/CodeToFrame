@@ -257,6 +257,8 @@ pub struct Frame {
     pub size: (f32, f32),
     pub position: (f32, f32),
     pub fill: Option<Rgba>,
+    /// Corner radius in pixels; 0 leaves the field off the node.
+    pub radius: f32,
     pub children: Vec<Element>,
 }
 
@@ -377,6 +379,11 @@ impl Builder {
             None => Value::Array(vec![]),
         });
         node.set("stackMode", Value::Enum(enum_values::STACK_MODE_NONE));
+        // The FRAME template was captured without cornerRadius, so only add it
+        // when the box is actually rounded (badges, buttons, cards).
+        if frame.radius > 0.0 {
+            node.set("cornerRadius", Value::Float(frame.radius));
+        }
         nodes.push(node);
 
         for child in &frame.children {

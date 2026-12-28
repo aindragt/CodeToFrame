@@ -80,6 +80,7 @@ pub fn layout(spec: &TextSpec, blobs: &mut Vec<Vec<u8>>) -> Result<Layout, Error
         .subfamily_name()
         .map(|s| simplify_style(&s))
         .unwrap_or_else(|| "Regular".to_string());
+    let weight = weight_of_style(&style);
 
     let line_height = spec.size * spec.line_height_multiple;
     let ascent = (font.ascender as f32 / upm) * spec.size;
@@ -180,7 +181,7 @@ pub fn layout(spec: &TextSpec, blobs: &mut Vec<Vec<u8>>) -> Result<Layout, Error
             ),
         )
         .with("fontStyle", Value::Enum(0)) // NORMAL
-        .with("fontWeight", Value::Int(400));
+        .with("fontWeight", Value::Int(weight));
 
     let derived = Message::new()
         .with("layoutSize", crate::scene::vec2(width, line_height))
@@ -212,13 +213,31 @@ pub fn layout(spec: &TextSpec, blobs: &mut Vec<Vec<u8>>) -> Result<Layout, Error
 
 fn simplify_style(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
-    if lower.contains("italic") && lower.contains("bold") {
-        "Bold Italic".into()
-    } else if lower.contains("italic") || lower.contains("oblique") {
-        "Italic".into()
+    let italic = lower.contains("italic") || lower.contains("oblique");
+    // Check the heavier-than-bold names before plain "bold": "SemiBold" contains
+    // "bold", and matching that first turned 600-weight text into 700.
+    let face = if lower.contains("semibold") || lower.contains("demibold") {
+        "SemiBold"
+    } else if lower.contains("medium") {
+        "Medium"
     } else if lower.contains("bold") {
-        "Bold".into()
+        "Bold"
     } else {
-        "Regular".into()
+        "Regular"
+    };
+    match (face, italic) {
+        ("Regular", true) => "Italic".into(),
+        (face, true) => format!("{face} Italic"),
+        (face, false) => face.into(),
+    }
+}
+
+/// CSS weight that goes with a face name, for `fontMetaData.fontWeight`.
+fn weight_of_style(style: &str) -> i32 {
+    match style {
+        "Medium" => 500,
+        "SemiBold" | "SemiBold Italic" => 600,
+        "Bold" | "Bold Italic" => 700,
+        _ => 400,
     }
 }

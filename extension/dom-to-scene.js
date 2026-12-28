@@ -211,19 +211,7 @@ function sceneFromElement(root, options = {}) {
     if (text && !hasBox && TEXT_TAGS.has(el.tagName)) {
       stats.text++;
       stats.elements++;
-      const origin = textOrigin(el, win);
-      const p = at(origin.x, origin.y);
-      return {
-        text: {
-          characters: text,
-          x: p.x,
-          // The range rect top is the line box top; nudge to the text baseline
-          // area so the glyphs land where the browser drew them.
-          y: Math.round((p.y + 1) * 100) / 100,
-          size: px(style.fontSize) || 16,
-          fill: parseColor(style.color)?.hex ?? "#000000",
-        },
-      };
+      return { text: textNode(el, style, text, win) };
     }
 
     // Everything else with a box becomes a FRAME (so children can nest into it)
@@ -234,19 +222,12 @@ function sceneFromElement(root, options = {}) {
       if (converted) children.push(converted);
     }
 
-    // Text that sits directly in a container is placed too, so it is not lost.
-    if (text && !TEXT_TAGS.has(el.tagName)) {
-      const origin = textOrigin(el, win);
-      const p = at(origin.x, origin.y);
-      children.push({
-        text: {
-          characters: text,
-          x: p.x,
-          y: Math.round((p.y + 1) * 100) / 100,
-          size: px(style.fontSize) || 16,
-          fill: parseColor(style.color)?.hex ?? "#000000",
-        },
-      });
+    // Own text is placed too, so it is not lost. This used to be limited to
+    // non-TEXT_TAGS, which silently dropped the label of any <span>, <button>
+    // or <a> that had a background: the element took the box path and its text
+    // never became a child. A badge came out as an empty pill.
+    if (text) {
+      children.push({ text: textNode(el, style, text, win) });
       stats.text++;
     }
 
@@ -279,8 +260,30 @@ function sceneFromElement(root, options = {}) {
         x: pos.x,
         y: pos.y,
         fill: bg?.hex ?? "#ffffff",
+        radius,
         children: children.map((c) => shiftInto(c, pos, originX, originY)),
       },
+    };
+  }
+
+  /**
+   * One TEXT node, measured from the element's first line box.
+   *
+   * Weight is the computed CSS weight; the engine maps it to one of the bundled
+   * Inter faces. Before this was sent, every text came out Regular.
+   */
+  function textNode(el, style, characters, win) {
+    const origin = textOrigin(el, win);
+    const p = at(origin.x, origin.y);
+    return {
+      characters,
+      x: p.x,
+      // The range rect top is the line box top; nudge to the text baseline
+      // area so the glyphs land where the browser drew them.
+      y: Math.round((p.y + 1) * 100) / 100,
+      size: px(style.fontSize) || 16,
+      weight: Math.round(px(style.fontWeight)) || 400,
+      fill: parseColor(style.color)?.hex ?? "#000000",
     };
   }
 
@@ -307,13 +310,15 @@ function sceneFromElement(root, options = {}) {
   if (rootText) {
     const origin = textOrigin(root, win);
     const p = at(origin.x, origin.y);
+    const rootComputed = win.getComputedStyle(root);
     rootChildren.push({
       text: {
         characters: rootText,
         x: p.x,
         y: round2(p.y + 1),
-        size: px(win.getComputedStyle(root).fontSize) || 16,
-        fill: parseColor(win.getComputedStyle(root).color)?.hex ?? "#000000",
+        size: px(rootComputed.fontSize) || 16,
+        weight: Math.round(px(rootComputed.fontWeight)) || 400,
+        fill: parseColor(rootComputed.color)?.hex ?? "#000000",
       },
     });
   }

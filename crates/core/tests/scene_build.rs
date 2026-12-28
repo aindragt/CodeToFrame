@@ -18,6 +18,7 @@ fn frame_with(children: Vec<Element>) -> Scene {
             size: (50.0, 50.0),
             position: (0.0, 0.0),
             fill: Some(Rgba::WHITE),
+            radius: 0.0,
             children,
         })],
     }
@@ -50,6 +51,35 @@ fn rect_with_radius_and_fill_builds() {
         &templates(),
     )
     .expect("rounded rect must build");
+    assert!(out.html.contains("<!--(figma)"));
+}
+
+#[test]
+fn rounded_frame_with_bold_text_builds() {
+    // Badges and buttons: a rounded FRAME with its label as a child. The FRAME
+    // template has no cornerRadius, so this exercises adding it.
+    let bold = std::fs::read(format!(
+        "{}/assets/fonts/Inter-Bold.ttf",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .expect("bundled Inter Bold");
+    let scene = Scene {
+        name: "Badge".into(),
+        elements: vec![Element::Frame(Frame {
+            name: "span.badge".into(),
+            size: (85.0, 36.0),
+            position: (0.0, 0.0),
+            fill: Some(Rgba::hex("#1e6f50").unwrap()),
+            radius: 18.0,
+            children: vec![Element::Text(
+                TextSpec::new("Extension", std::sync::Arc::new(bold))
+                    .at(8.0, 8.0)
+                    .size(13.0)
+                    .color(Rgba::WHITE),
+            )],
+        })],
+    };
+    let out = build_paste(&scene, &templates()).expect("rounded badge must build");
     assert!(out.html.contains("<!--(figma)"));
 }
 

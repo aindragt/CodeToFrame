@@ -15,9 +15,13 @@ and the Windows clipboard format. Everything runs locally.
 | Paste into Figma Desktop from a locally built payload | proven, measured |
 | Real font text (TrueType glyph outlines, `derivedTextData`) | proven |
 | Chrome extension: generate + copy, then Ctrl+V in Figma | proven, measured |
-| Kerning (`kern`/`GPOS`), CFF/OTF fonts, `.ttc` | not yet |
-| Multi-line text, wrapping, alignment | not yet |
-| Images, gradients, effects | not yet |
+| Kerning from the legacy `kern` table (format 0) | proven |
+| Bundled Inter weights: Regular, Medium, SemiBold, Bold | proven |
+| Labels inside styled spans/buttons (badges, pills) | proven |
+| Kerning via `GPOS`, CFF/OTF fonts, `.ttc` | not yet |
+| Multi-line text, wrapping, alignment, line-height | not yet |
+| Page fonts other than Inter (family is always Inter) | not yet |
+| Images, gradients, borders, effects | not yet |
 
 Every "proven" above means it was pasted into Figma Desktop and the node count
 was measured before and after, not that the code looked right. The measurement
@@ -84,6 +88,13 @@ what has not. Two rules that came out of getting the measurement wrong first:
   the wasm build carries a panic hook that writes into a readable memory slot.
 
 ## Known limits
+
+- Every text layer uses the bundled Inter faces; the page's `font-family` is not
+  matched yet. `font-weight` is mapped to the nearest bundled face (400, 500,
+  600, 700). Each text node is one line, so a wrapped paragraph arrives as a
+  single long line.
+- Boxes carry a fill and corner radius only. Borders, gradients, shadows and
+  images are not emitted.
 
 - Chrome rewrites the clipboard HTML it is given, so the payload always arrives
   with escaped markers. Figma handles it; anything reading the clipboard as a raw

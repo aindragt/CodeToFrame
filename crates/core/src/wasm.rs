@@ -247,6 +247,7 @@ fn element_from_json(v: &serde_json::Value) -> crate::Result<Element> {
             size: (num_field(frame, "width", 100.0), num_field(frame, "height", 100.0)),
             position: (num_field(frame, "x", 0.0), num_field(frame, "y", 0.0)),
             fill: fill_field(frame)?,
+            radius: num_field(frame, "radius", 0.0),
             children,
         }));
     }
@@ -267,11 +268,12 @@ fn element_from_json(v: &serde_json::Value) -> crate::Result<Element> {
             .and_then(|c| c.as_str())
             .ok_or_else(|| crate::Error("text element needs `characters`".into()))?;
         // The font travels with the call so the extension does not have to know
-        // where the glyph outlines come from.
+        // where the glyph outlines come from. Without explicit bytes, pick one of
+        // the bundled Inter weights from the CSS weight the page computed.
         let font = match text.get("font").and_then(|f| f.as_str()) {
             Some(b64) => crate::base64_decode(b64)
                 .map_err(|e| crate::Error(format!("text `font` is not base64: {e}")))?,
-            None => bundled_font()?.to_vec(),
+            None => bundled_font(num_field(text, "weight", 400.0).round() as i32).to_vec(),
         };
         return Ok(Element::Text(
             TextSpec::new(characters.to_string(), std::sync::Arc::new(font))
@@ -286,8 +288,18 @@ fn element_from_json(v: &serde_json::Value) -> crate::Result<Element> {
     ))
 }
 
-fn bundled_font() -> crate::Result<&'static [u8]> {
-    Ok(include_bytes!("../assets/fonts/Inter-Variable.ttf"))
+/// Inter faces bundled into the module, chosen by CSS weight.
+///
+/// Static faces rather than the variable font: reading named instances out of
+/// `fvar`/`gvar` is a second font engine, and correct bold outlines are worth
+/// more than saving a few hundred kilobytes in a local extension.
+fn bundled_font(weight: i32) -> &'static [u8] {
+    match weight {
+        ..=449 => include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+        450..=549 => include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+        550..=649 => include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+        _ => include_bytes!("../assets/fonts/Inter-Bold.ttf"),
+    }
 }
 
 fn str_field(v: &serde_json::Value, key: &str, default: &str) -> String {

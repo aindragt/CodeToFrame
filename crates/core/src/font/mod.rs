@@ -531,71 +531,71 @@ impl TrueType {
         Ok(out)
     }
 
-    /// Family name from the `name` table, preferring the Windows record.
+    /// Family name from the `name` table: typographic family (nameID 16) when
+    /// present, else nameID 1. Prefers the Windows UTF-16 record.
+    ///
+    /// The two differ in real fonts: static Inter weights store "Inter Medium"
+    /// in nameID 1 with subfamily "Regular", and keep the family everyone
+    /// actually sees ("Inter") in nameID 16.
     pub fn family_name(&self) -> Option<String> {
+        self.name_string(&[16, 1])
+    }
+
+    /// Subfamily name: typographic subfamily (nameID 17) when present, else
+    /// nameID 2. That is where "Medium"/"SemiBold"/"Bold" live for fonts that
+    /// link their weights through RIBBI naming.
+    pub fn subfamily_name(&self) -> Option<String> {
+        self.name_string(&[17, 2])
+    }
+
+    fn name_string(&self, ids: &[u16]) -> Option<String> {
         let name = self.table("name")?;
         let count = u16_at(&self.data, name.offset + 2).ok()? as usize;
         let string_offset = u16_at(&self.data, name.offset + 4).ok()? as usize;
         let mut fallback = None;
-        for i in 0..count {
-            let rec = name.offset + 6 + i * 12;
-            let platform = u16_at(&self.data, rec).ok()?;
-            let name_id = u16_at(&self.data, rec + 6).ok()?;
-            let length = u16_at(&self.data, rec + 8).ok()? as usize;
-            let off = u16_at(&self.data, rec + 10).ok()? as usize;
-            if name_id != 1 {
-                continue;
-            }
-            let start = name.offset + string_offset + off;
-            let raw = self.data.get(start..start + length)?;
-            let value = if platform == 3 || platform == 0 {
-                let mut s = String::new();
-                let mut k = 0;
-                while k + 1 < raw.len() {
-                    let cu = u16::from_be_bytes([raw[k], raw[k + 1]]);
-                    s.push(char::from_u32(cu as u32).unwrap_or('\u{fffd}'));
-                    k += 2;
+        for &wanted in ids {
+            for i in 0..count {
+                let rec = name.offset + 6 + i * 12;
+                let platform = u16_at(&self.data, rec).ok()?;
+                let name_id = u16_at(&self.data, rec + 6).ok()?;
+                let length = u16_at(&self.data, rec + 8).ok()? as usize;
+                let off = u16_at(&self.data, rec + 10).ok()? as usize;
+                if name_id != wanted {
+                    continue;
                 }
-                s
-            } else {
-                String::from_utf8_lossy(raw).to_string()
-            };
-            if platform == 3 {
-                return Some(value.trim().to_string());
+                let start = name.offset + string_offset + off;
+                let Some(raw) = self.data.get(start..start + length) else {
+                    continue;
+                };
+                let value = if platform == 3 || platform == 0 {
+                    let mut s = String::new();
+                    let mut k = 0;
+                    while k + 1 < raw.len() {
+                        let cu = u16::from_be_bytes([raw[k], raw[k + 1]]);
+                        s.push(char::from_u32(cu as u32).unwrap_or('\u{fffd}'));
+                        k += 2;
+                    }
+                    s
+                } else {
+                    String::from_utf8_lossy(raw).to_string()
+                };
+                let value = value.trim().to_string();
+                if value.is_empty() {
+                    continue;
+                }
+                if platform == 3 || platform == 0 {
+                    return Some(value);
+                }
+                if fallback.is_none() {
+                    fallback = Some(value);
+                }
             }
-            if fallback.is_none() {
-                fallback = Some(value.trim().to_string());
+            // Do not step down to the legacy id if the preferred one exists.
+            if fallback.is_some() {
+                return fallback;
             }
         }
         fallback
-    }
-
-    /// Subfamily name (nameID 2): "Regular", "Bold", "Italic"...
-    pub fn subfamily_name(&self) -> Option<String> {
-        let name = self.table("name")?;
-        let count = u16_at(&self.data, name.offset + 2).ok()? as usize;
-        let string_offset = u16_at(&self.data, name.offset + 4).ok()? as usize;
-        for i in 0..count {
-            let rec = name.offset + 6 + i * 12;
-            let platform = u16_at(&self.data, rec).ok()?;
-            let name_id = u16_at(&self.data, rec + 6).ok()?;
-            let length = u16_at(&self.data, rec + 8).ok()? as usize;
-            let off = u16_at(&self.data, rec + 10).ok()? as usize;
-            if name_id != 2 || (platform != 3 && platform != 0) {
-                continue;
-            }
-            let start = name.offset + string_offset + off;
-            let raw = self.data.get(start..start + length)?;
-            let mut s = String::new();
-            let mut k = 0;
-            while k + 1 < raw.len() {
-                let cu = u16::from_be_bytes([raw[k], raw[k + 1]]);
-                s.push(char::from_u32(cu as u32).unwrap_or('\u{fffd}'));
-                k += 2;
-            }
-            return Some(s.trim().to_string());
-        }
-        None
     }
 }
 

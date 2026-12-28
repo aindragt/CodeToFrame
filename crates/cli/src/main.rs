@@ -199,6 +199,7 @@ fn demo(args: &[String]) -> Result<()> {
             size: (480.0, 260.0),
             position: (0.0, 0.0),
             fill: Some(Rgba::WHITE),
+            radius: 0.0,
             children,
         })],
     };
