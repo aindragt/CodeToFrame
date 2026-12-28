@@ -44,8 +44,16 @@ const server = http.createServer((req, res) => {
 });
 await new Promise((r) => server.listen(HTTP_PORT, "127.0.0.1", r));
 
-const chrome = process.env.CHROME_PATH ||
-  path.join(process.env.LOCALAPPDATA, "ms-playwright/chromium-1259/chrome-win64/chrome.exe");
+const chromeCandidates = [
+  process.env.CHROME_PATH,
+  process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "ms-playwright/chromium-1259/chrome-win64/chrome.exe"),
+  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+].filter(Boolean);
+const chrome = chromeCandidates.find((p) => fs.existsSync(p)) || chromeCandidates[0];
 const prof = path.join(process.env.TEMP, "opencode", `dom-test-${Date.now()}`);
 const proc = spawn(chrome, [
   `--remote-debugging-port=${CDP_PORT}`,

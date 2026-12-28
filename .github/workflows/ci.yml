@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CHROME_PATH: C:\Program Files\Google\Chrome\Application\chrome.exe
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust + wasm target
+        shell: pwsh
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add wasm32-unknown-unknown --toolchain stable
+          rustc --version
+          cargo --version
+
+      - name: Install Node deps
+        run: npm ci
+
+      - name: Run unit and DOM converter tests
+        run: npm test
+
+      - name: Build extension WASM
+        run: npm run build
+
+      - name: Package unpacked extension zip
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $ver = (Get-Content extension/manifest.json -Raw | ConvertFrom-Json).version
+          $zipPath = Join-Path (Resolve-Path dist) "codetoframe-extension-$ver.zip"
+          $extRoot = (Resolve-Path extension).Path
+          $zip = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+          try {
+            Get-ChildItem $extRoot -Recurse -File | ForEach-Object {
+              $rel = $_.FullName.Substring($extRoot.Length + 1).Replace('\', '/')
+              [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $_.FullName, $rel, [System.IO.Compression.CompressionLevel]::Optimal)
+            }
+          } finally { $zip.Dispose() }
+
+          $check = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            if (-not ($check.Entries | Where-Object { $_.FullName -eq 'manifest.json' })) { throw 'manifest.json missing at zip root' }
+            if (-not ($check.Entries | Where-Object { $_.FullName -eq 'codeframe_core.wasm' -and $_.Length -gt 100000 })) { throw 'wasm missing in zip' }
+          } finally { $check.Dispose() }
+
+          Write-Output "ZIP_PATH=$zipPath" >> $env:GITHUB_ENV
+          Get-Item $zipPath | Select-Object Name, Length
+
+      - name: Upload extension zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: codetoframe-extension-zip
+          path: ${{ env.ZIP_PATH }}
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: codetoframe-extension-zip
+          path: dist
+
+      - name: Attach zip to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ZIP=$(find dist -maxdepth 1 -name 'codetoframe-extension-*.zip' | head -n 1)
+          if [ -z "$ZIP" ]; then echo "zip artifact not found"; exit 1; fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP" --clobber
+          else
+            gh release create "$TAG" "$ZIP" --prerelease --generate-notes
+          fi

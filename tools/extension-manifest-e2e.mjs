@@ -1,4 +1,4 @@
-// End-to-end test of the real unpacked extension in Chrome:
+﻿// End-to-end test of the real unpacked extension in Chrome:
 // - loaded via CDP Extensions.loadUnpacked (same mechanism as "Load unpacked")
 // - verifies nothing is auto-injected on page load (no <all_urls> content_scripts)
 // - triggers capture with a real OS-level Ctrl+Shift+E key press (chrome.commands
@@ -8,7 +8,7 @@
 // - decodes the Windows clipboard payload and checks borders, alpha/opacity and
 //   inline text. Never touches a user's Chrome profile or Figma.
 //
-// Usage: node tools/extension-manifest-e2e.mjs [--chromium <path>] [--save-clip <file.html>]
+// Usage: node tools/extension-manifest-e2e.mjs [--chromium <path>] [--ext-dir <folder>] [--save-clip <file.html>]
 
 import fs from "node:fs";
 import http from "node:http";
@@ -24,13 +24,15 @@ const CHROME =
   chromiumArg >= 0
     ? args[chromiumArg + 1]
     : process.env.CODEFRAME_CHROME ||
+      process.env.CHROME_PATH ||
       "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
 const saveArg = args.indexOf("--save-clip");
 const SAVE_CLIP = saveArg >= 0 ? args[saveArg + 1] : null;
+const extDirArg = args.indexOf("--ext-dir");
 
 const CDP_PORT = 9335;
 const HTTP_PORT = 8793;
-const EXT_DIR = path.resolve("extension");
+const EXT_DIR = path.resolve(extDirArg >= 0 ? args[extDirArg + 1] : "extension");
 const CLIP_OUT = path.join(os.tmpdir(), `ctfc-e2e-clip-${Date.now()}.html`);
 
 if (!fs.existsSync(CHROME)) {
@@ -39,7 +41,7 @@ if (!fs.existsSync(CHROME)) {
 }
 for (const f of ["manifest.json", "content.js", "codeframe_core.wasm"]) {
   if (!fs.existsSync(path.join(EXT_DIR, f))) {
-    console.error("missing extension/" + f + " — run node tools/build-extension.mjs first");
+    console.error("missing extension/" + f + " â€” run node tools/build-extension.mjs first");
     process.exit(1);
   }
 }
