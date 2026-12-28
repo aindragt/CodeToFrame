@@ -113,15 +113,50 @@ function isVisible(el, style) {
   return true;
 }
 
-/** Text content that belongs directly to this element, not to its children. */
-function ownText(el) {
+/**
+ * True when a child element only renders inline text inside its parent's flow
+ * (a <b>, <em>, <a> without background, etc.), so its text belongs to the same
+ * text run. Elements with their own background/radius (badges, highlighted
+ * labels) and block children are NOT inline-text-like: they get their own node.
+ */
+function isInlineTextLike(el, win) {
+  if (el.tagName === "BR" || SKIP_TAGS.has(el.tagName)) return true;
+  const style = win.getComputedStyle(el);
+  if (style.display === "none") return true;
+  if (!style.display.startsWith("inline")) return false;
+  if (parseColor(style.backgroundColor) || px(style.borderTopLeftRadius) > 0) return false;
+  if (style.backgroundImage && style.backgroundImage !== "none") return false;
+  return true;
+}
+
+function collectText(node, win) {
   let out = "";
-  for (const node of el.childNodes) {
-    if (node.nodeType === Node.TEXT_NODE) {
-      out += node.textContent;
+  for (const child of node.childNodes) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      out += child.textContent;
+    } else if (child.nodeType === Node.ELEMENT_NODE) {
+      if (child.tagName === "BR") {
+        out += " ";
+      } else if (isInlineTextLike(child, win)) {
+        out += collectText(child, win);
+      }
     }
   }
-  return out.replace(/\s+/g, " ").trim();
+  return out;
+}
+
+/**
+ * Text that belongs in this element's own TEXT node, including the words of
+ * inline children like <b> or <a>.
+ *
+ * Before this, ownText only read direct TEXT_NODE children. For
+ * `<p>Click <a>here</a> to go</p>` it produced "Click to go", and because a <p>
+ * without background returns early as one text node, the word "here" vanished
+ * from the paste entirely. Inline formatting differences are flattened to one
+ * weight; keeping every word once beats losing half the sentence.
+ */
+function ownText(el, win) {
+  return collectText(el, win).replace(/\s+/g, " ").trim();
 }
 
 /**
@@ -204,11 +239,23 @@ function sceneFromElement(root, options = {}) {
       Math.min(px(style.borderTopLeftRadius), width / 2, height / 2)
     );
 
-    const text = ownText(el);
+    const text = ownText(el, win);
     const hasBox = bg || radius > 0 || style.backgroundImage !== "none";
+    // Inline children are folded into `text` above, so they must not also be
+    // converted separately (that would emit the same words twice).
+    const nonInlineChildren = Array.from(el.children).filter(
+      (c) => !isInlineTextLike(c, win)
+    );
 
-    // A text-only element with no box becomes a TEXT node at the first line box.
-    if (text && !hasBox && TEXT_TAGS.has(el.tagName)) {
+    // A text-only element with no box becomes a TEXT node at the first line box,
+    // unless it holds block children (e.g. a <li> containing a nested list):
+    // then it becomes a container so those children are not lost.
+    if (
+      text &&
+      !hasBox &&
+      TEXT_TAGS.has(el.tagName) &&
+      nonInlineChildren.length === 0
+    ) {
       stats.text++;
       stats.elements++;
       return { text: textNode(el, style, text, win) };
@@ -217,7 +264,7 @@ function sceneFromElement(root, options = {}) {
     // Everything else with a box becomes a FRAME (so children can nest into it)
     // or a RECT when it has no children worth keeping.
     const children = [];
-    for (const child of el.children) {
+    for (const child of nonInlineChildren) {
       const converted = convert(child, depth + 1);
       if (converted) children.push(converted);
     }
@@ -353,11 +400,14 @@ function sceneFromElement(root, options = {}) {
 
   const rootChildren = [];
   for (const child of root.children) {
+    // Same rule as inside frames: inline text-like children are folded into
+    // rootText below, so converting them again would duplicate their words.
+    if (isInlineTextLike(child, win)) continue;
     const converted = convert(child, 1);
     if (converted) rootChildren.push(converted);
   }
   // Text directly inside the root.
-  const rootText = ownText(root);
+  const rootText = ownText(root, win);
   if (rootText) {
     const origin = textOrigin(root, win);
     const p = at(origin.x, origin.y);
