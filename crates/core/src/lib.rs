@@ -23,8 +23,8 @@ pub use kiwi::{Codec, Message, Value};
 
 pub use scene::text::TextSpec;
 pub use scene::{
-    BackgroundLayer, Builder, Element, Frame, GradientStop, Guid, ImageFill, ImageScaleMode,
-    LinearGradient, Rect, Rgba, Scene, Shadow, Templates,
+    BackgroundLayer, Border, BorderStyle, Builder, Element, Frame, GradientStop, Guid, ImageFill,
+    ImageScaleMode, LinearGradient, Rect, Rgba, Scene, Shadow, Templates,
 };
 
 // `PasteOptions` is declared below in this module.

@@ -32,6 +32,18 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
   <div id="mixedborder" class="card" style="border: 2px solid #333; border-left-width: 5px;">
     <span style="display:block;">Asym</span>
   </div>
+  <div id="dashed" class="card" style="border: 2px dashed #000;">
+    <span style="display:block;">Dash</span>
+  </div>
+  <div id="dotted" class="card" style="border: 3px dotted #123456;">
+    <span style="display:block;">Dot</span>
+  </div>
+  <div id="doubleborder" class="card" style="border: 4px double #000;">
+    <span style="display:block;">Double</span>
+  </div>
+  <div id="mixedstyle" class="card" style="border: 2px solid #000; border-top-style: dashed;">
+    <span style="display:block;">Mixed style</span>
+  </div>
   <div id="wrap" style="width: 300px;">
     <p class="prose">Plain wrapper child text</p>
   </div>
@@ -191,7 +203,19 @@ try {
   assert(Math.abs(target.opacity - 0.8) < 0.01, `opacity wrong: ${target.opacity}`);
 
   const asym = byName("div#mixedborder");
-  assert(asym && !asym.stroke, `non-uniform border must be skipped, got ${JSON.stringify(asym)}`);
+  assert(asym && asym.stroke === "#333333" && Array.isArray(asym.borderWidths) &&
+    JSON.stringify(asym.borderWidths) === "[2,2,2,5]" && asym.strokeWidth === 5 && asym.borderStyle === undefined,
+    `per-side border wrong: ${JSON.stringify(asym && { stroke: asym.stroke, sw: asym.strokeWidth, bw: asym.borderWidths, bs: asym.borderStyle })}`);
+  const dashed = byName("div#dashed");
+  assert(dashed && dashed.stroke === "#000000" && dashed.strokeWidth === 2 && dashed.borderStyle === "dashed" && dashed.borderWidths === undefined,
+    `dashed border wrong: ${JSON.stringify(dashed && { stroke: dashed.stroke, sw: dashed.strokeWidth, bw: dashed.borderWidths, bs: dashed.borderStyle })}`);
+  const dotted = byName("div#dotted");
+  assert(dotted && dotted.stroke === "#123456" && dotted.strokeWidth === 3 && dotted.borderStyle === "dotted",
+    `dotted border wrong: ${JSON.stringify(dotted && { stroke: dotted.stroke, sw: dotted.strokeWidth, bs: dotted.borderStyle })}`);
+  const doubleb = byName("div#doubleborder");
+  assert(doubleb && !doubleb.stroke && !doubleb.borderStyle, `double border must be skipped, got ${JSON.stringify(doubleb)}`);
+  const mixedstyle = byName("div#mixedstyle");
+  assert(mixedstyle && !mixedstyle.stroke && !mixedstyle.borderStyle, `mixed border styles must be skipped, got ${JSON.stringify(mixedstyle)}`);
 
   const wrapChildren = results.wrap.elements[0].frame.children;
   assert(wrapChildren.length === 1, "plain wrapper should have one child");

@@ -3,8 +3,8 @@
 
 use codeframe_core::kiwi::{Message, Value};
 use codeframe_core::scene::{
-    css_gradient_transform, BackgroundLayer, Builder, Element, Frame, GradientStop, ImageFill,
-    ImageScaleMode, LinearGradient, Rgba, Rect, Scene, Shadow, Templates,
+    css_gradient_transform, BackgroundLayer, Border, BorderStyle, Builder, Element, Frame,
+    GradientStop, ImageFill, ImageScaleMode, LinearGradient, Rgba, Rect, Scene, Shadow, Templates,
 };
 
 fn build(elements: Vec<Element>) -> Vec<codeframe_core::kiwi::Message> {
@@ -24,8 +24,7 @@ fn rect_el(fill: Option<Rgba>, stroke: Option<Rgba>, stroke_width: f32, opacity:
         backgrounds: vec![],
         shadows: vec![],
         radius: 6.0,
-        stroke,
-        stroke_width,
+        stroke: stroke.map(|c| Border::uniform(c, stroke_width, BorderStyle::Solid)),
         opacity,
     })
 }
@@ -75,14 +74,12 @@ fn frame_border_added_only_when_present() {
         shadows: vec![],
         radius: 0.0,
         stroke: None,
-        stroke_width: 1.0,
         opacity: 1.0,
         children: vec![],
     };
     let bordered = Frame {
         name: "f-border".into(),
-        stroke: Some(Rgba::BLACK),
-        stroke_width: 1.0,
+        stroke: Some(Border::uniform(Rgba::BLACK, 1.0, BorderStyle::Solid)),
         ..plain.clone()
     };
     let nodes = build(vec![Element::Frame(plain), Element::Frame(bordered)]);
@@ -192,7 +189,6 @@ fn rect_gradient_and_shadows_emit_figma_paints_and_effects() {
         ],
         radius: 8.0,
         stroke: None,
-        stroke_width: 1.0,
         opacity: 1.0,
     };
     let nodes = build(vec![Element::Rect(rect)]);
@@ -247,7 +243,6 @@ fn frame_gets_effects_only_when_it_has_shadows() {
         shadows: vec![],
         radius: 0.0,
         stroke: None,
-        stroke_width: 1.0,
         opacity: 1.0,
         children: vec![],
     };
@@ -306,7 +301,6 @@ fn image_rect(name: &str, hash_hex: &str, mode: ImageScaleMode) -> Element {
         shadows: vec![],
         radius: 0.0,
         stroke: None,
-        stroke_width: 1.0,
         opacity: 1.0,
     })
 }
@@ -405,7 +399,6 @@ fn background_layers_are_painted_bottom_first_above_the_solid_fill() {
         shadows: vec![],
         radius: 0.0,
         stroke: None,
-        stroke_width: 1.0,
         opacity: 1.0,
     };
     let (nodes, blobs) = build_with_images(
@@ -435,11 +428,93 @@ fn gradient_with_fewer_than_two_stops_is_dropped() {
         shadows: vec![],
         radius: 0.0,
         stroke: None,
-        stroke_width: 1.0,
         opacity: 1.0,
     };
     let nodes = build(vec![Element::Rect(rect)]);
     let r = nodes.iter().find(|n| n.text("name") == Some("one-stop")).unwrap();
     assert_eq!(arr(r.get("fillPaints").unwrap()).len(), 1, "only the solid fill remains");
     assert!(arr(r.get("effects").unwrap()).is_empty());
+}
+
+fn bordered_rect(name: &str, border: Border) -> Element {
+    Element::Rect(Rect {
+        name: name.into(),
+        size: (120.0, 60.0),
+        position: (0.0, 0.0),
+        fill: None,
+        backgrounds: vec![],
+        shadows: vec![],
+        radius: 0.0,
+        stroke: Some(border),
+        opacity: 1.0,
+    })
+}
+
+fn floats(v: &Value) -> Vec<f32> {
+    arr(v).iter().map(|x| x.as_f32().expect("float")).collect()
+}
+
+#[test]
+fn dashed_and_dotted_borders_set_dash_pattern_and_cap() {
+    let nodes = build(vec![
+        bordered_rect("dash", Border::uniform(Rgba::BLACK, 2.0, BorderStyle::Dashed)),
+        bordered_rect("dot", Border::uniform(Rgba::BLACK, 3.0, BorderStyle::Dotted)),
+        bordered_rect("solid", Border::uniform(Rgba::BLACK, 2.0, BorderStyle::Solid)),
+    ]);
+    let find = |name: &str| nodes.iter().find(|n| n.text("name") == Some(name)).unwrap();
+
+    let dash = find("dash");
+    assert_eq!(floats(dash.get("dashPattern").expect("dashed dashPattern")), vec![6.0, 4.0]);
+    assert_eq!(kind(dash.get("strokeCap").unwrap()), 0, "dashed uses butt caps");
+    assert!(dash.get("borderStrokeWeightsIndependent").is_none(), "uniform border stays uniform");
+
+    let dot = find("dot");
+    assert_eq!(floats(dot.get("dashPattern").expect("dotted dashPattern")), vec![0.01, 6.0]);
+    assert_eq!(kind(dot.get("strokeCap").unwrap()), 1, "dotted uses round caps");
+    assert!(approx(dot.float("strokeWeight"), 3.0));
+
+    let solid = find("solid");
+    assert!(solid.get("dashPattern").is_none(), "solid border has no dash pattern");
+    assert!(solid.get("strokeCap").is_none());
+}
+
+#[test]
+fn per_side_border_weights_become_independent_border_fields() {
+    let nodes = build(vec![bordered_rect(
+        "sides",
+        Border {
+            color: Rgba::BLACK,
+            widths: [1.0, 0.0, 4.0, 2.0],
+            style: BorderStyle::Dashed,
+        },
+    )]);
+    let n = nodes.iter().find(|n| n.text("name") == Some("sides")).unwrap();
+    assert_eq!(n.boolean("borderStrokeWeightsIndependent"), Some(true));
+    assert!(approx(n.float("strokeWeight"), 4.0), "strokeWeight is the widest side");
+    assert!(approx(n.float("borderTopWeight"), 1.0));
+    assert!(approx(n.float("borderRightWeight"), 0.0));
+    assert!(approx(n.float("borderBottomWeight"), 4.0));
+    assert!(approx(n.float("borderLeftWeight"), 2.0));
+    assert_eq!(n.boolean("borderRightHidden"), Some(true), "zero-width side is hidden");
+    assert_eq!(n.boolean("borderTopHidden"), None);
+    assert_eq!(n.boolean("borderBottomHidden"), None);
+    assert_eq!(n.boolean("borderLeftHidden"), None);
+    // The dash pattern is shared by all sides and scaled by the widest one.
+    assert_eq!(floats(n.get("dashPattern").unwrap()), vec![12.0, 8.0]);
+}
+
+#[test]
+fn border_with_zero_widths_is_not_emitted() {
+    let nodes = build(vec![bordered_rect(
+        "none",
+        Border {
+            color: Rgba::BLACK,
+            widths: [0.0; 4],
+            style: BorderStyle::Solid,
+        },
+    )]);
+    let n = nodes.iter().find(|n| n.text("name") == Some("none")).unwrap();
+    assert!(arr(n.get("strokePaints").unwrap()).is_empty());
+    assert!(n.get("dashPattern").is_none());
+    assert!(n.get("borderStrokeWeightsIndependent").is_none());
 }

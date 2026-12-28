@@ -65,32 +65,58 @@ function hexWithAlpha(c) {
 }
 
 /**
- * Uniform solid border -> { color, width } or null.
+ * CSS border -> { color, widths: [top, right, bottom, left], style } or null.
  *
- * Only all-four-sides solid borders are emitted. Mixed per-side widths or
- * dashed/dotted styles are skipped rather than faked with the wrong shape;
- * Figma's strokePaints is a single paint per side with a shared strokeWeight
- * here, and a wrong border is worse than a missing one.
+ * All visible sides must share one colour and one style, because Figma's
+ * `strokePaints` is a single paint for the whole box. Widths may differ per
+ * side: they become Figma's independent border weights. Sides with width 0
+ * (or style `none`/`hidden`) are dropped. Styles other than
+ * solid/dashed/dotted (double, groove, ridge, inset, outset) skip the whole
+ * border rather than being approximated with a wrong shape.
  */
-function uniformBorder(style) {
+function borderInfo(style) {
   const sides = [
     ["borderTopWidth", "borderTopStyle", "borderTopColor"],
     ["borderRightWidth", "borderRightStyle", "borderRightColor"],
     ["borderBottomWidth", "borderBottomStyle", "borderBottomColor"],
     ["borderLeftWidth", "borderLeftStyle", "borderLeftColor"],
   ];
-  const w0 = px(style[sides[0][0]]);
-  if (w0 <= 0) return null;
-  let hex = null;
-  for (const [wk, sk, ck] of sides) {
-    if (Math.abs(px(style[wk]) - w0) > 0.01) return null;
-    if (style[sk] !== "solid") return null;
+  const widths = [0, 0, 0, 0];
+  let color = null;
+  let kind = null;
+  let any = false;
+  for (let i = 0; i < 4; i++) {
+    const [wk, sk, ck] = sides[i];
+    const w = px(style[wk]);
+    const s = style[sk];
+    if (w <= 0 || s === "none" || s === "hidden") continue;
+    if (s !== "solid" && s !== "dashed" && s !== "dotted") return null;
     const h = hexWithAlpha(parseColor(style[ck]));
     if (!h) return null;
-    if (hex === null) hex = h;
-    else if (hex !== h) return null;
+    if (color === null) {
+      color = h;
+      kind = s;
+    } else if (color !== h || kind !== s) {
+      return null;
+    }
+    widths[i] = Math.round(w * 100) / 100;
+    any = true;
   }
-  return { color: hex, width: Math.round(w0 * 100) / 100 };
+  if (!any) return null;
+  return { color, widths, style: kind };
+}
+
+/** Flat JSON border fields shared by frame and rect. */
+function borderFields(border) {
+  if (!border) return {};
+  const [t, r, b, l] = border.widths;
+  const uniform = t === r && r === b && b === l;
+  return {
+    stroke: border.color,
+    strokeWidth: uniform ? t : Math.max(t, r, b, l),
+    ...(uniform ? {} : { borderWidths: border.widths }),
+    ...(border.style !== "solid" ? { borderStyle: border.style } : {}),
+  };
 }
 
 /** Split on `sep` only outside parentheses (commas inside rgba() stay put). */
@@ -819,7 +845,7 @@ function sceneFromElement(root, options = {}) {
     );
 
     const text = ownText(el, win);
-    const border = uniformBorder(style);
+    const border = borderInfo(style);
     const opacity = style.opacity !== "" ? Number(style.opacity) : 1;
     let layers = resolveLayers(parseBackgroundLayers(style, width, height));
     const shadows = parseShadows(style.boxShadow);
@@ -912,7 +938,7 @@ function sceneFromElement(root, options = {}) {
           // No background means no fill (transparent), not a white box.
           fill: hexWithAlpha(bg),
           radius,
-          ...(border ? { stroke: border.color, strokeWidth: border.width } : {}),
+          ...borderFields(border),
           ...(layers.length > 0 ? { layers } : {}),
           ...(shadows.length > 0 ? { shadows } : {}),
           ...(opacity < 1 ? { opacity } : {}),
@@ -929,7 +955,7 @@ function sceneFromElement(root, options = {}) {
         y: pos.y,
         fill: hexWithAlpha(bg),
         radius,
-        ...(border ? { stroke: border.color, strokeWidth: border.width } : {}),
+        ...borderFields(border),
         ...(layers.length > 0 ? { layers } : {}),
         ...(shadows.length > 0 ? { shadows } : {}),
         ...(opacity < 1 ? { opacity } : {}),

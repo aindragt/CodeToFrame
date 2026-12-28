@@ -22,7 +22,6 @@ fn frame_with(children: Vec<Element>) -> Scene {
             shadows: vec![],
             radius: 0.0,
             stroke: None,
-            stroke_width: 1.0,
             opacity: 1.0,
             children,
         })],
@@ -39,7 +38,6 @@ fn rect(radius: f32, fill: Option<Rgba>) -> Element {
         shadows: vec![],
         radius,
         stroke: None,
-        stroke_width: 1.0,
         opacity: 1.0,
     })
 }
@@ -84,7 +82,6 @@ fn rounded_frame_with_bold_text_builds() {
             shadows: vec![],
             radius: 18.0,
             stroke: None,
-            stroke_width: 1.0,
             opacity: 1.0,
             children: vec![Element::Text(
                 TextSpec::new("Extension", std::sync::Arc::new(bold))

@@ -310,3 +310,64 @@ kalau pengguna memberi izin saat itu juga. Bersihkan hasil percobaan dengan
   `Frame 1` (5462:2) dan langsung dihapus lewat plugin guard-ID yang sama
   (`CLEANUP_OK removed 5462:2 ... removedNodes=1`); Page 1 terverifikasi bersih
   3794/44 sebelum commit.
+
+## 2026-12-29 - Border dashed, dotted, dan per-side (`dashPattern`, `strokeCap`, `borderStrokeWeightsIndependent`)
+
+- Payload dihasilkan jalur asli ekstensi unpacked (popup click -> content.js ->
+  WASM -> clipboard) dengan fixture e2e yang diperluas: `.b-dash` (2px dashed
+  #111111), `.b-dot` (3px dotted #1e6f50), `.b-sides` (2px solid #d64545,
+  border-left-width 6px, border-bottom 0), `.b-double` (4px double #111111,
+  latar #f0f0f0). `getComputedStyle` di Chrome headed (dpr 1.25) melaporkan
+  border ter-snap device px: dash [1.6,1.6,1.6,1.6], dot [2.4,2.4,2.4,2.4],
+  sides [1.6,1.6,0,5.6]; converter memakai angka computed itu.
+- Payload final: `border-clip2.html` (57.387 B), nodeChanges=34 (4 text,
+  5 stroke, 6 gradient, 7 effects, 6 IMAGE paint, 74 blob).
+- Paste ke PBL (Page 1, zoom 60%) menghasilkan FRAME `body` (5472:2,
+  1020.8 x 1071.7, 47 direct children sementara / nodeChanges 3831).
+  Copy-back Ctrl+A+C node border:
+  - Border Dashed (5472:30): strokePaints SOLID(17,17,17), strokeWeight 1.6,
+    strokeAlign INSIDE, dashPattern [4.8000002, 3.2000000], tanpa strokeCap.
+  - Border Dotted (5472:31): strokePaints SOLID(30,111,80), strokeWeight 2.4,
+    strokeAlign INSIDE, dashPattern [0.0099999998, 4.8000002], strokeCap ROUND.
+  - Border Sides (5472:32): strokePaints SOLID(214,69,69), strokeWeight 5.6,
+    borderStrokeWeightsIndependent true, borderTopWeight 1.6,
+    borderRightWeight 1.6, borderLeftWeight 5.6; field borderBottomWeight dan
+    borderBottomHidden tidak ikut di copy-back (sisi bawah tidak digambar).
+  - Border Double (5472:33): tanpa strokePaints, hanya fillPaints SOLID abu-abu.
+- Temuan penting soal dotted (probe terpisah 3 rect 140x56, border 2.4px,
+  `strokeCap ROUND`, di-paste lewat `wasm-build-scene.mjs`, diukur di zoom
+  200% = 2.5 px layar per doc px, `dotted-probe-zoom2.png` + copy-back):
+  - `dashPattern [0, 4.8]`: Figma TIDAK menggambar titik bulat; pada zoom 200%
+    terlihat sebagai dash membulat (bukan lingkaran), dan pada paste pertama
+    (zoom 57%, `border-paste-raw.png`) terukur periode ~9.6 doc px dengan dash
+    ~7.2 px dan celah ~2.4 px. Jadi `[0, 2w]` bukan dotted.
+  - `dashPattern [0.01, 4.8]`: titik bulat, periode 12.08 px layar = 4.83 doc
+    px, tebal 2.4 px, lebar titik 8.57 px layar = 3.43 px, celah ~1.4 px.
+  - `dashPattern [1, 4.8]`: titik lebih gemuk, periode 14.09 px layar = 5.64
+    doc px, lebar titik 4.25 px, celah ~1.4 px.
+  -> Engine diubah ke `[0.01, 2w]` + round cap (bukan `[0, 2w]`).
+- Pengukuran piksel `border2-paste-raw.png` (zoom 60%, skala dari lebar body:
+  766 px layar / 1020.8 doc px = 0.7504; kotak di x 713/784/855/926, y 837..872):
+  - Dashed: tebal garis di 9 titik tengah dash = 1.66 doc px (ekspektasi 1.6);
+    periode tepi atas/bawah 6.00 px layar = 8.00 doc px (ekspektasi 8.0),
+    span dash >=50% coverage ~4.0-4.15 px; tepi kiri/kanan periode 5.5 px
+    layar = 7.33 doc px (kuantisasi 1 px layar = 1.33 doc px).
+  - Dotted: tebal puncak 2.33 doc px (ekspektasi 2.4); pada zoom 60% titik
+    hanya ~1.8 px layar sehingga ukuran titik diambil dari probe 200% di atas;
+    crop 5x `border2-crop-5x.png` menunjukkan titik bulat terpisah.
+  - Sides: lebar kiri 5.50 doc px (ekspektasi 5.6), kanan 1.66 (1.6), atas
+    1.66 (1.6); pita bawah y 866..879 rata-rata coverage merah 0.000 (tidak
+    ada garis bawah).
+  - Double: fill #f0f0f0 82.62 x 46.64 doc px; 0 dari 404 piksel di ring 2 px
+    sekeliling fill yang non-abu (border tidak digambar sama sekali).
+- Pembersihan: 3 node probe (`Dot Zero`, `Dot 001`, `Dot One` di x 5258,
+  y 5419/5499/5579) dihapus lewat plugin guard-ID
+  (`PROBE_CLEANUP removed=3 before=47 after=44`); plugin sementara dihapus
+  dari dialog Plugins & widgets (Development) dan entri `ctf-*` di
+  `%APPDATA%\Figma\settings.json` dibersihkan (26 entri, 0 entri temp; manifest
+  tersisa hanya SP-01 dan SP-05 milik user). Figma ditutup/dibuka ulang saat
+  pembersihan (PID 1584 -> 13588, HWND 66994 -> 263668; zoom view kini 200%).
+- Copy-back pasca-bersih (`canvas-probe-clean.html`): 44 direct children,
+  subtree Page 1 = 3794, nodeChanges = 3799; dibanding snapshot posisi asli
+  (`nodecount-after-remove.html`): 44 sama, 0 bergeser, 0 hilang/ekstra.
+  Paste tidak menggeser frame user.

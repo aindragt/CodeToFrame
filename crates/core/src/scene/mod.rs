@@ -38,6 +38,9 @@ pub mod enum_values {
     pub const LINE_HEIGHT_PIXELS: u32 = 1;
     pub const STROKE_ALIGN_INSIDE: u32 = 1;
     pub const STROKE_ALIGN_CENTER: u32 = 0;
+    pub const STROKE_CAP_NONE: u32 = 0;
+    pub const STROKE_CAP_ROUND: u32 = 1;
+    pub const STROKE_CAP_SQUARE: u32 = 2;
     pub const STROKE_JOIN_MITER: u32 = 0;
     pub const STACK_MODE_NONE: u32 = 0;
     pub const COLOR_SPACE_DEFAULT: u32 = 0;
@@ -194,6 +197,132 @@ pub struct ImageFill {
 pub enum BackgroundLayer {
     Linear(LinearGradient),
     Image(ImageFill),
+}
+
+/// CSS `border-style` values the converter can draw. Other styles (`double`,
+/// `groove`, `ridge`, `inset`, `outset`) are skipped by the converter rather
+/// than approximated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BorderStyle {
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+impl BorderStyle {
+    pub fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "dashed" => Self::Dashed,
+            "dotted" => Self::Dotted,
+            _ => Self::Solid,
+        }
+    }
+}
+
+/// CSS border of one box: a single colour (Figma's `strokePaints` paints every
+/// side the same colour), a style, and a width per side in CSS order
+/// (top, right, bottom, left). A side width of 0 means that side is absent.
+///
+/// Figma's `dashPattern` is expressed in pixels and shared by all sides:
+/// - `dashed` -> `[3w, 2w]`, matching Chrome's measured 1-2px dashes (6 on /
+///   4 off at 2px; Chrome's own pattern varies with width, CSS leaves it to
+///   the browser);
+/// - `dotted` -> `[0.01, 2w]` with a round cap, i.e. dots of diameter ~`w`
+///   spaced `2w` apart (Chrome's measured 2px dots with 2px gaps at 2px).
+///   The 0.01 dash (not 0) is deliberate: Figma Desktop draws `[0, 2w]` with a
+///   round cap as a rounded dash `2w + w` long with period `4w` (measured).
+/// For per-side widths the pattern uses the widest side.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Border {
+    pub color: Rgba,
+    pub widths: [f32; 4],
+    pub style: BorderStyle,
+}
+
+impl Border {
+    pub fn uniform(color: Rgba, width: f32, style: BorderStyle) -> Self {
+        Self {
+            color,
+            widths: [width; 4],
+            style,
+        }
+    }
+
+    fn max_width(&self) -> f32 {
+        self.widths.iter().cloned().fold(0.0, f32::max)
+    }
+
+    pub fn has_any(&self) -> bool {
+        self.widths.iter().any(|w| *w > 0.0)
+    }
+
+    fn is_uniform(&self) -> bool {
+        let w = self.widths[0];
+        self.widths.iter().all(|x| (x - w).abs() < 0.01)
+    }
+}
+
+/// Write the stroke fields shared by FRAME and RECTANGLE-family nodes.
+///
+/// `keep_empty_stroke` is true for the ROUNDED_RECTANGLE/RECTANGLE templates:
+/// their field set includes `strokePaints` and removing it made Figma's reader
+/// trap, so an empty array is written instead (the template's grey border must
+/// not leak onto our rectangles). FRAMEs were captured without stroke fields,
+/// so they only get them when a border actually exists.
+fn apply_stroke(node: &mut Message, border: Option<&Border>, keep_empty_stroke: bool) {
+    let Some(b) = border.filter(|b| b.has_any()) else {
+        if keep_empty_stroke {
+            node.set("strokePaints", Value::Array(vec![]));
+        }
+        return;
+    };
+    node.set("strokePaints", Value::Array(vec![b.color.to_paint()]));
+    node.set("strokeAlign", Value::Enum(enum_values::STROKE_ALIGN_INSIDE));
+    let max_w = b.max_width();
+    node.set("strokeWeight", Value::Float(max_w));
+    match b.style {
+        BorderStyle::Solid => {}
+        BorderStyle::Dashed => {
+            node.set(
+                "dashPattern",
+                Value::Array(vec![Value::Float(3.0 * max_w), Value::Float(2.0 * max_w)]),
+            );
+            node.set("strokeCap", Value::Enum(enum_values::STROKE_CAP_NONE));
+        }
+        BorderStyle::Dotted => {
+            // A near-zero dash with a round cap renders as a dot. Measured in
+            // Figma Desktop at 200%: `[0, 2w]` does NOT draw round dots - Figma
+            // replaces the zero dash with the gap value and draws a rounded
+            // dash `gap + w` long (period `2 * gap`, here 7.2px dashes with
+            // 2.4px gaps). `[0.01, 2w]` keeps a period of `2w` (measured 4.83px
+            // at w=2.4) and draws dots ~3.4 x 2.4px with 1.4px gaps.
+            node.set(
+                "dashPattern",
+                Value::Array(vec![Value::Float(0.01), Value::Float(2.0 * max_w)]),
+            );
+            node.set("strokeCap", Value::Enum(enum_values::STROKE_CAP_ROUND));
+        }
+    }
+    if !b.is_uniform() {
+        let [top, right, bottom, left] = b.widths;
+        node.set("borderStrokeWeightsIndependent", Value::Bool(true));
+        node.set("borderTopWeight", Value::Float(top));
+        node.set("borderRightWeight", Value::Float(right));
+        node.set("borderBottomWeight", Value::Float(bottom));
+        node.set("borderLeftWeight", Value::Float(left));
+        if top <= 0.0 {
+            node.set("borderTopHidden", Value::Bool(true));
+        }
+        if right <= 0.0 {
+            node.set("borderRightHidden", Value::Bool(true));
+        }
+        if bottom <= 0.0 {
+            node.set("borderBottomHidden", Value::Bool(true));
+        }
+        if left <= 0.0 {
+            node.set("borderLeftHidden", Value::Bool(true));
+        }
+    }
 }
 
 /// One CSS `box-shadow` entry.
@@ -536,9 +665,9 @@ pub struct Frame {
     pub shadows: Vec<Shadow>,
     /// Corner radius in pixels; 0 leaves the field off the node.
     pub radius: f32,
-    /// Uniform border colour; None leaves strokePaints off a FRAME.
-    pub stroke: Option<Rgba>,
-    pub stroke_width: f32,
+    /// CSS border (uniform or per-side, solid/dashed/dotted); None leaves
+    /// strokePaints off a FRAME.
+    pub stroke: Option<Border>,
     /// Node opacity 0..=1 (CSS `opacity`); only set when below 1.
     pub opacity: f32,
     pub children: Vec<Element>,
@@ -553,8 +682,7 @@ pub struct Rect {
     pub backgrounds: Vec<BackgroundLayer>,
     pub shadows: Vec<Shadow>,
     pub radius: f32,
-    pub stroke: Option<Rgba>,
-    pub stroke_width: f32,
+    pub stroke: Option<Border>,
     pub opacity: f32,
 }
 
@@ -729,15 +857,9 @@ impl Builder {
         if frame.radius > 0.0 {
             node.set("cornerRadius", Value::Float(frame.radius));
         }
-        // The FRAME template has no strokePaints, so only add it when there is
-        // an actual border to draw.
-        if let Some(sc) = frame.stroke {
-            if frame.stroke_width > 0.0 {
-                node.set("strokePaints", Value::Array(vec![sc.to_paint()]));
-                node.set("strokeWeight", Value::Float(frame.stroke_width));
-                node.set("strokeAlign", Value::Enum(enum_values::STROKE_ALIGN_INSIDE));
-            }
-        }
+        // The FRAME template has no strokePaints, so only add stroke fields when
+        // there is an actual border to draw.
+        apply_stroke(&mut node, frame.stroke.as_ref(), false);
         if frame.opacity < 1.0 {
             node.set("opacity", Value::Float(frame.opacity.clamp(0.0, 1.0)));
         }
@@ -790,16 +912,7 @@ impl Builder {
         // them made Figma's reader trap. But the template's VALUES are a grey
         // border and a drop shadow, which must not leak onto every rectangle.
         // Empty arrays mean "no stroke, no effect" and keep the field present.
-        node.set(
-            "strokePaints",
-            match rect.stroke {
-                Some(c) if rect.stroke_width > 0.0 => Value::Array(vec![c.to_paint()]),
-                _ => Value::Array(vec![]),
-            },
-        );
-        if rect.stroke.is_some() && rect.stroke_width > 0.0 {
-            node.set("strokeWeight", Value::Float(rect.stroke_width));
-        }
+        apply_stroke(&mut node, rect.stroke.as_ref(), true);
         node.set(
             "effects",
             Value::Array(rect.shadows.iter().map(shadow_effect).collect()),

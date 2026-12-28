@@ -184,7 +184,6 @@ fn demo(args: &[String]) -> Result<()> {
             shadows: vec![],
             radius: 18.0,
             stroke: None,
-            stroke_width: 1.0,
             opacity: 1.0,
         }));
     }
@@ -208,7 +207,6 @@ fn demo(args: &[String]) -> Result<()> {
             shadows: vec![],
             radius: 0.0,
             stroke: None,
-            stroke_width: 1.0,
             opacity: 1.0,
             children,
         })],

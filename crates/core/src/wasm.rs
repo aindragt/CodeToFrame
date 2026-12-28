@@ -297,8 +297,7 @@ fn element_from_json(v: &serde_json::Value) -> crate::Result<Element> {
             backgrounds: backgrounds_field(frame)?,
             shadows: shadows_field(frame)?,
             radius: num_field(frame, "radius", 0.0),
-            stroke: color_opt(frame, "stroke")?,
-            stroke_width: num_field(frame, "strokeWidth", 1.0),
+            stroke: border_field(frame)?,
             opacity: num_field(frame, "opacity", 1.0),
             children,
         }));
@@ -313,8 +312,7 @@ fn element_from_json(v: &serde_json::Value) -> crate::Result<Element> {
             backgrounds: backgrounds_field(rect)?,
             shadows: shadows_field(rect)?,
             radius: num_field(rect, "radius", 0.0),
-            stroke: color_opt(rect, "stroke")?,
-            stroke_width: num_field(rect, "strokeWidth", 1.0),
+            stroke: border_field(rect)?,
             opacity: num_field(rect, "opacity", 1.0),
         }));
     }
@@ -389,6 +387,36 @@ fn num_field(v: &serde_json::Value, key: &str, default: f32) -> f32 {
 
 fn fill_field(v: &serde_json::Value) -> crate::Result<Option<Rgba>> {
     color_field(v)
+}
+
+/// Border of a box from the flat JSON fields the converter writes:
+/// `stroke` (colour), `strokeWidth` (uniform px, the historical field),
+/// optional `borderWidths: [top, right, bottom, left]` and optional
+/// `borderStyle: "solid" | "dashed" | "dotted"`. A border whose four widths are
+/// zero (or without a colour) is dropped, so an element never gets an empty
+/// stroke.
+fn border_field(v: &serde_json::Value) -> crate::Result<Option<crate::scene::Border>> {
+    let Some(color) = color_opt(v, "stroke")? else {
+        return Ok(None);
+    };
+    let style = crate::scene::BorderStyle::from_name(&str_field(v, "borderStyle", "solid"));
+    let uniform = num_field(v, "strokeWidth", 1.0).max(0.0);
+    let widths = match v.get("borderWidths").and_then(|w| w.as_array()) {
+        Some(arr) if arr.len() == 4 => {
+            let mut out = [0.0f32; 4];
+            for (i, slot) in out.iter_mut().enumerate() {
+                *slot = arr[i].as_f64().map(|n| n.max(0.0) as f32).unwrap_or(0.0);
+            }
+            out
+        }
+        _ => [uniform; 4],
+    };
+    let border = crate::scene::Border {
+        color,
+        widths,
+        style,
+    };
+    Ok(if border.has_any() { Some(border) } else { None })
 }
 
 /// `layers: [ { kind: "linear", angle, stops } | { kind: "image", hash, width,
@@ -627,5 +655,67 @@ mod tests {
         }"##;
         let html = build_from_json(json).expect("incomplete style fields are ignored, not fatal");
         assert!(html.contains("<!--(figma)"));
+    }
+
+    #[test]
+    fn json_border_style_and_per_side_widths_reach_the_node() {
+        let json = r##"{
+          "elements": [
+            { "frame": { "name": "F", "width": 200, "height": 100,
+                         "stroke": "#112233", "strokeWidth": 5, "borderWidths": [1, 2, 3, 5], "borderStyle": "dotted",
+                         "children": [] } },
+            { "rect": { "name": "R", "width": 100, "height": 40,
+                        "stroke": "#000000", "strokeWidth": 2, "borderStyle": "dashed" } },
+            { "rect": { "name": "Z", "width": 100, "height": 40,
+                        "stroke": "#000000", "strokeWidth": 0 } },
+            { "rect": { "name": "S", "width": 100, "height": 40,
+                        "stroke": "#000000", "strokeWidth": 2 } }
+          ]
+        }"##;
+        let html = build_from_json(json).expect("border scene must build");
+        let raw = crate::extract_from_cf_html(&html).expect("payload");
+        let payload = crate::Payload::decode(&raw).expect("decode payload");
+        let codec = crate::Codec::new(&payload.schema);
+        let msg = codec
+            .decode_by_name("Message", &payload.message_bytes().unwrap())
+            .expect("decode message");
+        let nodes = msg.array("nodeChanges").unwrap();
+        let find = |name: &str| {
+            nodes
+                .iter()
+                .filter_map(|n| n.as_message())
+                .find(|n| n.text("name") == Some(name))
+                .unwrap()
+        };
+
+        let f = find("F");
+        assert_eq!(f.boolean("borderStrokeWeightsIndependent"), Some(true));
+        assert_eq!(f.float("strokeWeight"), Some(5.0));
+        assert_eq!(f.float("borderTopWeight"), Some(1.0));
+        assert_eq!(f.float("borderRightWeight"), Some(2.0));
+        assert_eq!(f.float("borderBottomWeight"), Some(3.0));
+        assert_eq!(f.float("borderLeftWeight"), Some(5.0));
+        assert_eq!(f.get("strokeCap"), Some(&Value::Enum(1)), "dotted -> round cap");
+        let dash = f.array("dashPattern").unwrap();
+        assert_eq!(dash.len(), 2);
+        assert_eq!(dash[0].as_f32(), Some(0.01));
+        assert_eq!(dash[1].as_f32(), Some(10.0));
+        let stroke = f.array("strokePaints").unwrap()[0].as_message().unwrap();
+        assert_eq!(stroke.get("type"), Some(&Value::Enum(0)));
+
+        let r = find("R");
+        assert!(r.get("borderStrokeWeightsIndependent").is_none(), "uniform stays uniform");
+        assert_eq!(r.float("strokeWeight"), Some(2.0));
+        let rdash = r.array("dashPattern").unwrap();
+        assert_eq!(rdash[0].as_f32(), Some(6.0));
+        assert_eq!(rdash[1].as_f32(), Some(4.0));
+
+        let z = find("Z");
+        assert!(z.array("strokePaints").unwrap().is_empty(), "zero-width border is dropped");
+        assert!(z.get("dashPattern").is_none());
+
+        let s = find("S");
+        assert!(s.get("dashPattern").is_none(), "no borderStyle means solid");
+        assert!(s.get("strokeCap").is_none());
     }
 }

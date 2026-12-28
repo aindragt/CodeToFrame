@@ -136,6 +136,11 @@ const PAGE = `<!doctype html>
   .photo-svg { width: 40px; height: 40px; }
   .bgphoto { width: 96px; height: 64px; background-image: url('/swatch.png'); background-size: cover; background-repeat: no-repeat; border-radius: 8px; }
   .bgstack2 { width: 120px; height: 64px; margin-top: 10px; background-color: #102030; background-image: linear-gradient(to right, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.6)), url('/swatch.png'); background-size: 100% 100%, cover; background-repeat: no-repeat; border-radius: 8px; }
+  .borders { display: flex; gap: 12px; margin-top: 14px; align-items: flex-start; }
+  .b-dash { width: 96px; height: 48px; border: 2px dashed #111111; }
+  .b-dot { width: 96px; height: 48px; border: 3px dotted #1e6f50; }
+  .b-sides { width: 96px; height: 48px; border: 2px solid #d64545; border-left-width: 6px; border-bottom: 0; }
+  .b-double { width: 96px; height: 48px; background: #f0f0f0; border: 4px double #111111; }
 </style></head>
 <body>
   <div class="card" id="card" data-name="Fixture Card">
@@ -159,6 +164,12 @@ const PAGE = `<!doctype html>
       <div class="bgphoto" data-name="BG Photo"></div>
     </div>
     <div class="bgstack2" data-name="BG Stack"></div>
+    <div class="borders">
+      <div class="b-dash" data-name="Border Dashed"></div>
+      <div class="b-dot" data-name="Border Dotted"></div>
+      <div class="b-sides" data-name="Border Sides"></div>
+      <div class="b-double" data-name="Border Double"></div>
+    </div>
   </div>
 </body></html>`;
 
@@ -360,7 +371,7 @@ function decodePayload(htmlText) {
   return c.decodeMessage(data);
 }
 
-function assertPayloadFeatures(label, msg) {
+function assertPayloadFeatures(label, msg, borderComputed) {
   const nc = msg.nodeChanges || [];
   const textChars = nc
     .filter((n) => n.type === "TEXT")
@@ -568,7 +579,46 @@ function assertPayloadFeatures(label, msg) {
   if (swatchBlobs !== 1) {
     throw new Error(label + ": expected swatch.png once in blobs, got " + swatchBlobs);
   }
-  console.log(`[${label}] gradients=${gradientPaints.length} effects=${effects.length} pillowShadow=${ps.radius}/${ps.spread}/${(ps.color?.a ?? 0).toFixed(2)} multi=${mfx.length} inset=${ifx[0].type} fancyStops=${fp.stops.length} images=${imagePaints.length} imageBlobs=${blobs.length} stack=${stackTypes.join(">")}`);
+  // Borders: dashed/dotted dash patterns + caps, per-side independent weights,
+  // unsupported border-style skipped rather than faked.
+  const bDash = nodeByName("Border Dashed");
+  const bDot = nodeByName("Border Dotted");
+  const bSides = nodeByName("Border Sides");
+  const bDouble = nodeByName("Border Double");
+  const near = (a, b) => typeof a === "number" && Math.abs(a - b) < 1e-3;
+  const [dashW] = borderComputed.dash;
+  const [dotW] = borderComputed.dot;
+  const dashOk = bDash && bDash.strokePaints?.length === 1 &&
+    near(bDash.strokeWeight, dashW) &&
+    Array.isArray(bDash.dashPattern) && bDash.dashPattern.length === 2 &&
+    near(bDash.dashPattern[0], 3 * dashW) && near(bDash.dashPattern[1], 2 * dashW) &&
+    bDash.strokeCap === "NONE" && bDash.strokeAlign === "INSIDE" &&
+    bDash.borderStrokeWeightsIndependent !== true;
+  if (!dashOk) {
+    throw new Error(label + ": Border Dashed wrong: " + JSON.stringify({ w: bDash?.strokeWeight, dash: bDash?.dashPattern, cap: bDash?.strokeCap, align: bDash?.strokeAlign, computed: borderComputed.dash }));
+  }
+  const dotOk = bDot && bDot.strokePaints?.length === 1 &&
+    near(bDot.strokeWeight, dotW) &&
+    Array.isArray(bDot.dashPattern) && bDot.dashPattern.length === 2 &&
+    near(bDot.dashPattern[0], 0.01) && near(bDot.dashPattern[1], 2 * dotW) &&
+    bDot.strokeCap === "ROUND";
+  if (!dotOk) {
+    throw new Error(label + ": Border Dotted wrong: " + JSON.stringify({ w: bDot?.strokeWeight, dash: bDot?.dashPattern, cap: bDot?.strokeCap, computed: borderComputed.dot }));
+  }
+  const [st, sr, sb, sl] = borderComputed.sides;
+  const sidesOk = bSides && bSides.strokePaints?.length === 1 &&
+    bSides.borderStrokeWeightsIndependent === true &&
+    near(bSides.borderTopWeight, st) && near(bSides.borderRightWeight, sr) &&
+    near(bSides.borderBottomWeight, sb) && near(bSides.borderLeftWeight, sl) &&
+    bSides.borderBottomHidden === true && bSides.borderTopHidden !== true &&
+    near(bSides.strokeWeight, Math.max(st, sr, sb, sl));
+  if (!sidesOk) {
+    throw new Error(label + ": Border Sides wrong: " + JSON.stringify({ ind: bSides?.borderStrokeWeightsIndependent, t: bSides?.borderTopWeight, r: bSides?.borderRightWeight, b: bSides?.borderBottomWeight, l: bSides?.borderLeftWeight, bh: bSides?.borderBottomHidden, sw: bSides?.strokeWeight, computed: borderComputed.sides }));
+  }
+  if (!bDouble || (bDouble.strokePaints || []).length !== 0 || bDouble.dashPattern) {
+    throw new Error(label + ": double border must be skipped, got " + JSON.stringify({ sp: bDouble?.strokePaints?.length, dash: bDouble?.dashPattern }));
+  }
+  console.log(`[${label}] gradients=${gradientPaints.length} effects=${effects.length} pillowShadow=${ps.radius}/${ps.spread}/${(ps.color?.a ?? 0).toFixed(2)} multi=${mfx.length} inset=${ifx[0].type} fancyStops=${fp.stops.length} images=${imagePaints.length} imageBlobs=${blobs.length} stack=${stackTypes.join(">")} borders=dash[${bDash.dashPattern.join(",")}/${bDash.strokeCap}] dot[${bDot.dashPattern.join(",")}/${bDot.strokeCap}] sides[${bSides.borderTopWeight},${bSides.borderRightWeight},${bSides.borderBottomWeight},${bSides.borderLeftWeight}/hiddenB=${bSides.borderBottomHidden}]`);
 }
 
 async function main() {
@@ -649,6 +699,21 @@ async function main() {
   await pageCdp.send("Page.bringToFront");
   await sleep(500);
 
+  // Chrome on a scaled display (dpr 1.25 here) snaps border widths to device
+  // pixels, so getComputedStyle reports e.g. 1.6px for a CSS 2px border. The
+  // converter reads the computed values; compare the payload against the same
+  // numbers instead of hard-coding CSS pixels.
+  const borderComputed = JSON.parse(
+    await pageCdp.eval(`JSON.stringify((() => {
+      const pick = (sel) => {
+        const s = getComputedStyle(document.querySelector(sel));
+        return [s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth].map(parseFloat);
+      };
+      return { dash: pick(".b-dash"), dot: pick(".b-dot"), sides: pick(".b-sides"), dpr: devicePixelRatio };
+    })())`)
+  );
+  console.log("border computed:", JSON.stringify(borderComputed));
+
   // Prove no content script is injected automatically on page load.
   const tabId = await sw.eval(
     `(async () => { const [t] = await chrome.tabs.query({ currentWindow: true, active: true }); return t.id; })()`
@@ -692,7 +757,7 @@ async function main() {
   }
 
   const clip1 = readClipboardHtml();
-  assertPayloadFeatures("shortcut", decodePayload(clip1));
+  assertPayloadFeatures("shortcut", decodePayload(clip1), borderComputed);
 
   // Test 2: real popup.html button click path on a background tab (activeTab grant
   // for this tab is still active from the shortcut invocation above).
@@ -732,7 +797,7 @@ async function main() {
   }
 
   const clip2 = readClipboardHtml();
-  assertPayloadFeatures("popup", decodePayload(clip2));
+  assertPayloadFeatures("popup", decodePayload(clip2), borderComputed);
 
   if (SAVE_CLIP) {
     fs.mkdirSync(path.dirname(SAVE_CLIP), { recursive: true });

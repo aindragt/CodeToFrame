@@ -23,14 +23,15 @@ and the Windows clipboard format. Everything runs locally.
 | Left/center/right text alignment | left verified in Figma by pixel measurement; center offset engine-tested |
 | Baseline placement from measured browser font ascent | proven in Figma (ink within ~0.2-0.4px on title/body) |
 | Page fonts other than Inter (family is always Inter) | not yet |
-| Uniform solid borders (`border: 2px solid ...`), fill alpha, CSS opacity | proven in Figma (border rendered on a FRAME; alpha/opacity fills match browser RGB) |
+| Borders: solid, dashed, dotted (`border: 2px dashed ...`), per-side widths (`border-left-width`, `border-bottom: 0`) | proven in Figma, measured (`dashPattern`, round caps on dotted, independent side weights; see `STATUS-PASTE.md`) |
+| Fill alpha, CSS opacity | proven in Figma (alpha/opacity fills match browser RGB) |
 | Inline words (`<b>`, `<a>`) kept inside paragraph text | proven in Figma (single text block, no duplicate words) |
 | CSS `linear-gradient(...)` (angles, `to <side>`, `to <corner>`, 2+ stops, stop alpha) | proven in Figma, measured (interior samples within 6/255 of Chrome; see `STATUS-PASTE.md`) |
 | Drop shadows, multiple shadows, inset shadows (`box-shadow`) | proven in Figma, measured (rounded-rect drop shadows within 6/255; inset interior matches; see known limits for `FRAME` spread) |
 | Composite glyph `i` (signed `i8` byte args in TrueType composite glyphs) | fixed; dot sits over the stem in Figma (x 569..572 for both) |
 | Images (`<img>`, CSS `background-image: url(...)`): PNG/JPEG/WebP/GIF, `data:` URLs, SVG rasterised, `object-fit` / `background-size` (stretch/fit/cover/tile) | proven in Figma, measured (quadrant colours exact, `contain` letterbox bars `#eef0f4` exact, inline `data:` and SVG circle rendered; see `STATUS-PASTE.md`) |
 | Multi-layer `background-image` (linear gradient over image over solid fill, CSS layer order) | proven in Figma, measured (translucent white gradient over bitmap within 1.5/255; see `STATUS-PASTE.md`) |
-| Radial/conic/repeating gradients, colour hints, dashed or per-side borders | not yet |
+| Radial/conic/repeating gradients, colour hints | not yet |
 
 "Proven" above means it was pasted into Figma Desktop and the node count was
 measured before and after — and, since a node-count PASS once hid a missing
@@ -134,14 +135,30 @@ what has not. Two rules that came out of getting the measurement wrong first:
   use Segoe UI/system-ui, glyph ink can start ~1px off horizontally (side
   bearings) and lines can be wider. Single-line labels in snug boxes with equal
   side padding (badges, pills) are centered inside the content box.
-- Boxes carry a solid fill, corner radius and (for uniform solid CSS borders)
-  a stroke. Fill alpha (`rgba(..., 0.5)`) becomes paint opacity. Borders that
-  differ per side and dashed/dotted borders are not emitted yet. A rectangle
-  with no CSS border no longer inherits the template rectangle's grey border and
-  drop shadow, and a box without a background now gets an empty `fillPaints`
-  (transparent) instead of a white fill. Paint alpha is stored in
-  `paint.opacity` and `authoredColor.c3` with `color.a = 1`, matching Figma's own
-  paint encoding (setting both multiplied alpha twice).
+- Boxes carry a solid fill, corner radius and a CSS border when every visible
+  side shares one colour and one style from `solid`, `dashed`, `dotted`
+  (proven on `RECTANGLE` nodes pasted in Figma; the same code path serves
+  frames). Fill alpha (`rgba(..., 0.5)`) becomes paint opacity. Widths may
+  differ per side: they become Figma's independent border weights
+  (`borderStrokeWeightsIndependent`) with zero-width sides hidden; Figma's
+  single `strokeWeight` is the widest side and the dash pattern is scaled by
+  that width, so a dashed/dotted border with unequal sides keeps one pattern
+  for all sides. `dashed` becomes `dashPattern [3w, 2w]` with a butt cap;
+  `dotted` becomes `[0.01, 2w]` with a round cap, because Figma Desktop draws
+  a zero-length dash `[0, 2w]` as a rounded dash `3w` long with period `4w`
+  (measured at 200%: `[0, 4.8]` gave 7.2px dashes with 2.4px gaps, while
+  `[0.01, 4.8]` gave dots of ~3.4 x 2.4px with period 4.83px and 1.4px gaps —
+  slightly oval and tighter than Chrome's round 2.4px dots with 2.4px gaps).
+  Borders with `double`, `groove`, `ridge`, `inset`, `outset`, or mixed
+  colours/styles across sides are skipped entirely rather than approximated.
+  Chrome snaps border widths to device pixels on scaled displays (a CSS 2px
+  border is reported and drawn as 1.6px at DPR 1.25), and the converter uses
+  the snapped computed values. A rectangle with no CSS border no longer
+  inherits the template rectangle's grey border and drop shadow, and a box
+  without a background now gets an empty `fillPaints` (transparent) instead of
+  a white fill. Paint alpha is stored in `paint.opacity` and `authoredColor.c3`
+  with `color.a = 1`, matching Figma's own paint encoding (setting both
+  multiplied alpha twice).
 - `background-image` is emitted as a stack of paints over the solid background
   (if any), in CSS layer order (the first CSS layer ends up on top). Supported
   layers: `linear-gradient(...)` (directions `to right/bottom/...`, corner
