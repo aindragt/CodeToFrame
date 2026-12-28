@@ -69,10 +69,19 @@ lewat `tools/figma-shot.ps1`) dipakai sebagai bukti visual pendamping.
 | **WASM (`tools/wasm-smoke.mjs`)** | — | — | — | payload lengkap, 5 node |
 | **Extension → Chrome → Figma** | 3766 | 3770 | +4 | **PASS** |
 | teks biasa `ZZPLAINTEST` (kontrol input) | 3735 | 3736 | +1 | **PASS** |
+| **Extension, badge + bold** (`ext-badge-bold`) | 3777 | 3782 | +5 | **PASS** |
 
 Kontrol input membuktikan fokus + `Ctrl+V` + `Ctrl+A`/`Ctrl+C` benar-benar sampai
 ke Figma, sehingga delta 0 sebelumnya adalah kegagalan payload yang nyata, bukan
 kegagalan input.
+
+Catatan dari baris terakhir: paste extension yang pertama (+4) tetap PASS menurut
+hitungan node, padahal **dua hal salah**: label `span.badge` hilang (badge jadi
+pill kosong) dan judul `font-weight: 700` tampil regular. Hitungan node tidak
+melihat isi. Itu diperbaiki — badge sekarang FRAME ber-radius dengan anak TEXT,
+dan bobot font dikirim ke engine (Inter Regular/Medium/SemiBold/Bold statis).
+Delta naik ke +5 karena badge kini dua node. Bukti visual:
+`rust/rounds/ext-badge-bold.after.png`.
 
 ## Jalur extension (diukur, bukan diasumsikan)
 
