@@ -1,4 +1,4 @@
-// Regression tests for scene → payload on the paths the extension uses.
+// Regression tests for scene â†’ payload on the paths the extension uses.
 //
 // These run natively so a failure prints a real panic message and location,
 // which is what a wasm `unreachable` hides.
@@ -19,6 +19,9 @@ fn frame_with(children: Vec<Element>) -> Scene {
             position: (0.0, 0.0),
             fill: Some(Rgba::WHITE),
             radius: 0.0,
+            stroke: None,
+            stroke_width: 1.0,
+            opacity: 1.0,
             children,
         })],
     }
@@ -31,6 +34,9 @@ fn rect(radius: f32, fill: Option<Rgba>) -> Element {
         position: (0.0, 0.0),
         fill,
         radius,
+        stroke: None,
+        stroke_width: 1.0,
+        opacity: 1.0,
     })
 }
 
@@ -71,6 +77,9 @@ fn rounded_frame_with_bold_text_builds() {
             position: (0.0, 0.0),
             fill: Some(Rgba::hex("#1e6f50").unwrap()),
             radius: 18.0,
+            stroke: None,
+            stroke_width: 1.0,
+            opacity: 1.0,
             children: vec![Element::Text(
                 TextSpec::new("Extension", std::sync::Arc::new(bold))
                     .at(8.0, 8.0)

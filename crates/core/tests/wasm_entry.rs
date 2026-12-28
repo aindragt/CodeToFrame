@@ -77,3 +77,16 @@ fn rounded_frame_with_bold_text() {
     assert_eq!(status, 0, "build failed: {text}");
     assert!(text.contains("<!--(figma)"));
 }
+
+#[test]
+fn bordered_translucent_box_builds() {
+    let white = concat!("#", "ffffff");
+    let blue = concat!("#", "336699");
+    let translucent = concat!("#", "ff000080");
+    let json = format!(
+        r#"{{"name":"Card","elements":[{{"frame":{{"name":"box","width":300,"height":80,"x":0,"y":0,"fill":"{translucent}","radius":8,"stroke":"{blue}","strokeWidth":2,"opacity":0.8,"children":[{{"text":{{"characters":"Inside","x":12,"y":12,"size":14,"weight":400,"fill":"{white}"}}}}]}}}}]}}"#
+    );
+    let (status, text) = build(&json);
+    assert_eq!(status, 0, "build failed: {text}");
+    assert!(text.contains("<!--(figma)"));
+}

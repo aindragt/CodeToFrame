@@ -25,6 +25,7 @@ pub mod enum_values {
     pub const TEXT_AUTORESIZE_NONE: u32 = 0;
     pub const LINE_HEIGHT_PIXELS: u32 = 1;
     pub const STROKE_ALIGN_INSIDE: u32 = 1;
+    pub const STROKE_ALIGN_CENTER: u32 = 0;
     pub const STROKE_JOIN_MITER: u32 = 0;
     pub const STACK_MODE_NONE: u32 = 0;
     pub const COLOR_SPACE_DEFAULT: u32 = 0;
@@ -78,7 +79,7 @@ impl Rgba {
             Message::new()
                 .with("type", Value::Enum(enum_values::PAINT_SOLID))
                 .with("color", color_value(self))
-                .with("opacity", Value::Float(1.0))
+                .with("opacity", Value::Float(self.a.clamp(0.0, 1.0)))
                 .with("visible", Value::Bool(true))
                 .with("blendMode", Value::Enum(enum_values::BLEND_NORMAL))
                 .with("authoredColor", authored_color(self)),
@@ -261,6 +262,11 @@ pub struct Frame {
     pub fill: Option<Rgba>,
     /// Corner radius in pixels; 0 leaves the field off the node.
     pub radius: f32,
+    /// Uniform border colour; None leaves strokePaints off a FRAME.
+    pub stroke: Option<Rgba>,
+    pub stroke_width: f32,
+    /// Node opacity 0..=1 (CSS `opacity`); only set when below 1.
+    pub opacity: f32,
     pub children: Vec<Element>,
 }
 
@@ -271,6 +277,9 @@ pub struct Rect {
     pub position: (f32, f32),
     pub fill: Option<Rgba>,
     pub radius: f32,
+    pub stroke: Option<Rgba>,
+    pub stroke_width: f32,
+    pub opacity: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -386,6 +395,18 @@ impl Builder {
         if frame.radius > 0.0 {
             node.set("cornerRadius", Value::Float(frame.radius));
         }
+        // The FRAME template has no strokePaints, so only add it when there is
+        // an actual border to draw.
+        if let Some(sc) = frame.stroke {
+            if frame.stroke_width > 0.0 {
+                node.set("strokePaints", Value::Array(vec![sc.to_paint()]));
+                node.set("strokeWeight", Value::Float(frame.stroke_width));
+                node.set("strokeAlign", Value::Enum(enum_values::STROKE_ALIGN_INSIDE));
+            }
+        }
+        if frame.opacity < 1.0 {
+            node.set("opacity", Value::Float(frame.opacity.clamp(0.0, 1.0)));
+        }
         nodes.push(node);
 
         for child in &frame.children {
@@ -425,11 +446,24 @@ impl Builder {
             Some(c) => Value::Array(vec![c.to_paint()]),
             None => Value::Array(vec![]),
         });
-        // Keep strokePaints and effects from the template: they are part of the
-        // field set Figma wrote for this node type. Removing them made the encoder
-        // emit a node Figma's own reader could not accept, which surfaced as a
-        // trap in wasm. Empty arrays mean "no stroke, no effect", which is what a
-        // fresh rectangle looks like.
+        // Keep strokePaints and effects from the template's field set: removing
+        // them made Figma's reader trap. But the template's VALUES are a grey
+        // border and a drop shadow, which must not leak onto every rectangle.
+        // Empty arrays mean "no stroke, no effect" and keep the field present.
+        node.set(
+            "strokePaints",
+            match rect.stroke {
+                Some(c) if rect.stroke_width > 0.0 => Value::Array(vec![c.to_paint()]),
+                _ => Value::Array(vec![]),
+            },
+        );
+        if rect.stroke.is_some() && rect.stroke_width > 0.0 {
+            node.set("strokeWeight", Value::Float(rect.stroke_width));
+        }
+        node.set("effects", Value::Array(vec![]));
+        if rect.opacity < 1.0 {
+            node.set("opacity", Value::Float(rect.opacity.clamp(0.0, 1.0)));
+        }
         nodes.push(node);
         Ok(guid)
     }
@@ -469,6 +503,9 @@ impl Builder {
         node.set("textAlignVertical", Value::Enum(enum_values::TEXT_ALIGN_TOP));
         node.set("textAutoResize", Value::Enum(enum_values::TEXT_AUTORESIZE_NONE));
         node.set("fillPaints", Value::Array(vec![spec.color.to_paint()]));
+        if spec.opacity < 1.0 {
+            node.set("opacity", Value::Float(spec.opacity.clamp(0.0, 1.0)));
+        }
         node.set("textData", layout.text_data);
         node.set("derivedTextData", layout.derived);
         nodes.push(node);

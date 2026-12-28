@@ -248,6 +248,9 @@ fn element_from_json(v: &serde_json::Value) -> crate::Result<Element> {
             position: (num_field(frame, "x", 0.0), num_field(frame, "y", 0.0)),
             fill: fill_field(frame)?,
             radius: num_field(frame, "radius", 0.0),
+            stroke: color_opt(frame, "stroke")?,
+            stroke_width: num_field(frame, "strokeWidth", 1.0),
+            opacity: num_field(frame, "opacity", 1.0),
             children,
         }));
     }
@@ -259,6 +262,9 @@ fn element_from_json(v: &serde_json::Value) -> crate::Result<Element> {
             position: (num_field(rect, "x", 0.0), num_field(rect, "y", 0.0)),
             fill: fill_field(rect)?,
             radius: num_field(rect, "radius", 0.0),
+            stroke: color_opt(rect, "stroke")?,
+            stroke_width: num_field(rect, "strokeWidth", 1.0),
+            opacity: num_field(rect, "opacity", 1.0),
         }));
     }
 
@@ -279,6 +285,7 @@ fn element_from_json(v: &serde_json::Value) -> crate::Result<Element> {
             .at(num_field(text, "x", 0.0), num_field(text, "y", 0.0))
             .size(num_field(text, "size", 16.0))
             .color(color_field(text)?.unwrap_or(Rgba::BLACK))
+            .opacity(num_field(text, "opacity", 1.0))
             .line_height(num_field(text, "lineHeight", 1.25));
         if let Some(w) = text.get("width").and_then(|w| w.as_f64()) {
             if w > 0.0 {
@@ -331,8 +338,20 @@ fn fill_field(v: &serde_json::Value) -> crate::Result<Option<Rgba>> {
 }
 
 fn color_field(v: &serde_json::Value) -> crate::Result<Option<Rgba>> {
-    match v.get("fill").and_then(|f| f.as_str()) {
-        Some(s) => Ok(Some(Rgba::hex(s)?)),
-        None => Ok(None),
+    color_opt(v, "fill")
+}
+
+fn color_opt(v: &serde_json::Value, key: &str) -> crate::Result<Option<Rgba>> {
+    match v.get(key).and_then(|f| f.as_str()) {
+        Some(s) if !s.is_empty() => {
+            let mut c = Rgba::hex(s)?;
+            // Optional companion alpha (0..=1) from rgba() colours, which do
+            // not fit in the hex string.
+            if let Some(a) = v.get(&format!("{key}Opacity")).and_then(|a| a.as_f64()) {
+                c.a *= (a as f32).clamp(0.0, 1.0);
+            }
+            Ok(Some(c))
+        }
+        _ => Ok(None),
     }
 }

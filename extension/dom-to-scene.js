@@ -50,6 +50,43 @@ function parseColor(value) {
   return null;
 }
 
+/** parseColor result -> "#rrggbb" or "#rrggbbaa" when translucent. */
+function hexWithAlpha(c) {
+  if (!c) return null;
+  if (c.alpha >= 0.999) return c.hex;
+  const a = Math.max(0, Math.min(255, Math.round(c.alpha * 255)));
+  return c.hex + a.toString(16).padStart(2, "0");
+}
+
+/**
+ * Uniform solid border -> { color, width } or null.
+ *
+ * Only all-four-sides solid borders are emitted. Mixed per-side widths or
+ * dashed/dotted styles are skipped rather than faked with the wrong shape;
+ * Figma's strokePaints is a single paint per side with a shared strokeWeight
+ * here, and a wrong border is worse than a missing one.
+ */
+function uniformBorder(style) {
+  const sides = [
+    ["borderTopWidth", "borderTopStyle", "borderTopColor"],
+    ["borderRightWidth", "borderRightStyle", "borderRightColor"],
+    ["borderBottomWidth", "borderBottomStyle", "borderBottomColor"],
+    ["borderLeftWidth", "borderLeftStyle", "borderLeftColor"],
+  ];
+  const w0 = px(style[sides[0][0]]);
+  if (w0 <= 0) return null;
+  let hex = null;
+  for (const [wk, sk, ck] of sides) {
+    if (Math.abs(px(style[wk]) - w0) > 0.01) return null;
+    if (style[sk] !== "solid") return null;
+    const h = hexWithAlpha(parseColor(style[ck]));
+    if (!h) return null;
+    if (hex === null) hex = h;
+    else if (hex !== h) return null;
+  }
+  return { color: hex, width: Math.round(w0 * 100) / 100 };
+}
+
 function toHex(r, g, b) {
   const clamp = (n) => Math.max(0, Math.min(255, Math.round(n)));
   return (
@@ -240,7 +277,10 @@ function sceneFromElement(root, options = {}) {
     );
 
     const text = ownText(el, win);
-    const hasBox = bg || radius > 0 || style.backgroundImage !== "none";
+    const border = uniformBorder(style);
+    const opacity = style.opacity !== "" ? Number(style.opacity) : 1;
+    const hasBox =
+      bg || radius > 0 || border || style.backgroundImage !== "none";
     // Inline children are folded into `text` above, so they must not also be
     // converted separately (that would emit the same words twice).
     const nonInlineChildren = Array.from(el.children).filter(
@@ -293,8 +333,11 @@ function sceneFromElement(root, options = {}) {
           height,
           x: pos.x,
           y: pos.y,
-          fill: bg?.hex ?? "#ffffff",
+          // No background means no fill (transparent), not a white box.
+          fill: hexWithAlpha(bg),
           radius,
+          ...(border ? { stroke: border.color, strokeWidth: border.width } : {}),
+          ...(opacity < 1 ? { opacity } : {}),
         },
       };
     }
@@ -306,8 +349,10 @@ function sceneFromElement(root, options = {}) {
         height,
         x: pos.x,
         y: pos.y,
-        fill: bg?.hex ?? "#ffffff",
+        fill: hexWithAlpha(bg),
         radius,
+        ...(border ? { stroke: border.color, strokeWidth: border.width } : {}),
+        ...(opacity < 1 ? { opacity } : {}),
         children: children.map((c) => shiftInto(c, pos, originX, originY)),
       },
     };
@@ -370,7 +415,10 @@ function sceneFromElement(root, options = {}) {
       size,
       weight: Math.round(px(style.fontWeight)) || 400,
       lineHeight,
-      fill: parseColor(style.color)?.hex ?? "#000000",
+      fill: hexWithAlpha(parseColor(style.color)) ?? "#000000",
+      ...(style.opacity !== "" && Number(style.opacity) < 1
+        ? { opacity: Number(style.opacity) }
+        : {}),
     };
 
     const lines = contentWidth > 0 ? lineBoxes(el) : null;
@@ -425,7 +473,8 @@ function sceneFromElement(root, options = {}) {
   }
 
   const rootStyle = win.getComputedStyle(root);
-  const rootFill = parseColor(rootStyle.backgroundColor)?.hex ?? "#ffffff";
+  // The root is the surface being captured; keep white only when it has none.
+  const rootFill = hexWithAlpha(parseColor(rootStyle.backgroundColor)) ?? "#ffffff";
   const name = options.name || root.getAttribute?.("data-name") || labelFor(root);
 
   const scene = {

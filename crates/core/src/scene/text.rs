@@ -43,6 +43,8 @@ pub struct TextSpec {
     pub position: (f32, f32),
     pub size: f32,
     pub color: Rgba,
+    /// CSS node opacity (0..=1); 1 means leave node opacity untouched.
+    pub opacity: f32,
     /// Line height multiple; 1.25 is the convention used in testing.
     pub line_height_multiple: f32,
     /// Fixed box width. `None` lays each paragraph out on a single line.
@@ -68,6 +70,7 @@ impl TextSpec {
             position: (0.0, 0.0),
             size: 16.0,
             color: Rgba::BLACK,
+            opacity: 1.0,
             line_height_multiple: 1.25,
             width: None,
             box_height: None,
@@ -88,6 +91,11 @@ impl TextSpec {
 
     pub fn color(mut self, color: Rgba) -> Self {
         self.color = color;
+        self
+    }
+
+    pub fn opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
         self
     }
 

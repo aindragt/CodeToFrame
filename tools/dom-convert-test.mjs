@@ -26,6 +26,15 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
     <p id="p1" class="prose">Click <a href="#">here</a> to go and <b>read</b> more.</p>
     <li id="li1">Parent item<ul><li>Child item</li></ul></li>
     <div id="mixed" class="card">Own label <span class="badge">New</span></div>
+  <div id="bordered" class="card" style="border: 2px solid #336699; background: rgba(255, 0, 0, 0.5); opacity: 0.8;">
+    <span style="display:block;">Inside</span>
+  </div>
+  <div id="mixedborder" class="card" style="border: 2px solid #333; border-left-width: 5px;">
+    <span style="display:block;">Asym</span>
+  </div>
+  <div id="wrap" style="width: 300px;">
+    <p class="prose">Plain wrapper child text</p>
+  </div>
   </div>
 </body></html>`;
 
@@ -104,6 +113,8 @@ try {
       p1: grab("#p1"),
       li1: grab("#li1"),
       mixed: grab("#mixed"),
+      tree: grab("#root"),
+      wrap: grab("#wrap"),
       all: texts,
     };
   })()`);
@@ -122,6 +133,24 @@ try {
   const labelCount = (mixedText.match(/Own label/g) || []).length;
   assert(labelCount === 1, `Own label appeared ${labelCount} times, expected once: ${mixedText}`);
   assert(mixedText.includes("New"), "badge label missing");
+
+  const rootChildren = results.tree.elements[0].frame.children;
+  const byName = (name) =>
+    rootChildren.map((c) => c.frame || c.rect).find((n) => n && n.name === name);
+
+  const target = byName("div#bordered");
+  assert(target, `bordered child frame not found: ${rootChildren.map((c) => (c.frame || c.rect || c.text)?.name || "text").join(",")}`);
+  assert(target.stroke === "#336699" && target.strokeWidth === 2, `stroke wrong: ${target.stroke} ${target.strokeWidth}`);
+  assert(/^#[0-9a-f]{8}$/.test(target.fill) && target.fill.endsWith("80"), `translucent fill hex wrong: ${target.fill}`);
+  assert(Math.abs(target.opacity - 0.8) < 0.01, `opacity wrong: ${target.opacity}`);
+
+  const asym = byName("div#mixedborder");
+  assert(asym && !asym.stroke, `non-uniform border must be skipped, got ${JSON.stringify(asym)}`);
+
+  const wrapChildren = results.wrap.elements[0].frame.children;
+  assert(wrapChildren.length === 1, "plain wrapper should have one child");
+  assert(wrapChildren[0].text && wrapChildren[0].frame === undefined, "single text child stays text");
+  assert(results.wrap.elements[0].frame.fill === "#ffffff", "root surface defaults to white");
 
   console.log("PASS dom-convert-test: inline text kept once, nested list kept, badge text kept");
   code = 0;

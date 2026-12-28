@@ -22,7 +22,9 @@ and the Windows clipboard format. Everything runs locally.
 | Multi-line wrapping (from browser line breaks, width + line-height) | proven |
 | Left/center/right text alignment | engine-tested, not yet eyeballed in Figma |
 | Page fonts other than Inter (family is always Inter) | not yet |
-| Images, gradients, borders, effects | not yet |
+| Uniform solid borders (`border: 2px solid ...`), fill alpha, CSS opacity | engine-tested, not yet eyeballed in Figma |
+| Inline words (`<b>`, `<a>`) kept inside paragraph text | tested in Chromium; Figma paste not re-run yet |
+| Gradients, shadows, images, dashed or per-side borders | not yet |
 
 "Proven" above means it was pasted into Figma Desktop and the node count was
 measured before and after — and, since a node-count PASS once hid a missing
@@ -99,8 +101,15 @@ what has not. Two rules that came out of getting the measurement wrong first:
   lines with Inter's advances. Because page fonts are not Inter yet, a line can
   break one word earlier or later than in the browser. Single-line text is
   shipped unwrapped. Explicit `<br>` line breaks are flattened to spaces.
-- Boxes carry a fill and corner radius only. Borders, gradients, shadows and
-  images are not emitted.
+- Boxes carry a solid fill, corner radius and (for uniform solid CSS borders)
+  a stroke. Fill alpha (`rgba(..., 0.5)`) becomes paint opacity. Borders that
+  differ per side, dashed/dotted borders, gradients, shadows and images are
+  not emitted. A rectangle with no CSS border no longer inherits the template
+  rectangle's grey border and drop shadow, and a box without a background now
+  gets an empty `fillPaints` (transparent) instead of a white fill. Note the
+  FRAME template has no `strokePaints` field, so a bordered FRAME adds a field
+  the template lacked; that specific case has only been verified in unit tests,
+  not yet in a Figma paste.
 
 - Chrome rewrites the clipboard HTML it is given, so the payload always arrives
   with escaped markers. Figma handles it; anything reading the clipboard as a raw

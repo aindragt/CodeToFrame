@@ -34,7 +34,7 @@ fn main() -> ExitCode {
 
 fn usage() {
     eprintln!(
-        "codeframe {} — Figma clipboard tooling
+        "codeframe {} â€” Figma clipboard tooling
 
 usage:
   codeframe info <clipboard.html>        inspect a CF_HTML payload
@@ -181,6 +181,9 @@ fn demo(args: &[String]) -> Result<()> {
             position: (40.0, 90.0),
             fill: Some(Rgba::hex("#1e6f50")?),
             radius: 18.0,
+            stroke: None,
+            stroke_width: 1.0,
+            opacity: 1.0,
         }));
     }
     if !no_text {
@@ -200,6 +203,9 @@ fn demo(args: &[String]) -> Result<()> {
             position: (0.0, 0.0),
             fill: Some(Rgba::WHITE),
             radius: 0.0,
+            stroke: None,
+            stroke_width: 1.0,
+            opacity: 1.0,
             children,
         })],
     };
