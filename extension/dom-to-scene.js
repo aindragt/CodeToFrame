@@ -2095,13 +2095,53 @@ const TEXT_TAGS = new Set([
   "LEGEND",
 ]);
 
+/**
+ * True when an element does not render at all (display:none, visibility:hidden,
+ * opacity:0, or an empty 0x0 leaf box). Its subtree must not contribute text:
+ * `display:none` on a wrapper used to be treated like "inline" and folded the
+ * hidden words of GitHub's session flash / `<script type="application/json">`
+ * payloads into the parent's text run.
+ */
+function isRendered(el, win) {
+  const style = win.getComputedStyle(el);
+  if (!style) return false;
+  if (style.display === "none") return false;
+  if (style.visibility === "hidden" || style.visibility === "collapse") return false;
+  if (style.opacity !== "" && Number(style.opacity) === 0) return false;
+  if (style.contentVisibility === "hidden") return false;
+  return true;
+}
+
+/**
+ * Visually hidden "sr-only" / clip-rect / clip-path:inset(50%) pattern: a tiny
+ * 1x1 box with overflow hidden (or a 50% clip) holding helper text such as
+ * GitHub's "Skip to content", "Navigation Menu" or "Folders and files" labels.
+ * Those words are for screen readers, not for the page being copied.
+ */
+function isSrOnly(el, style) {
+  const rect = el.getBoundingClientRect();
+  const tiny = rect.width <= 2 && rect.height <= 2;
+  if (!tiny) return false;
+  const overflow = style.overflow || style.overflowX || style.overflowY;
+  const clip = (style.clip || "").replace(/\s+/g, "");
+  const clipRect = clip.startsWith("rect(");
+  const clipPath = style.clipPath && style.clipPath !== "none";
+  const clipped = overflow === "hidden" || overflow === "clip";
+  // Any clip-path on a 1x1 box (inset(50%), circle(0), ...) hides the paint.
+  if (clipPath) return true;
+  if (clipRect) return true;
+  return clipped;
+}
+
 function isVisible(el, style) {
   if (style.display === "none") return false;
   if (style.visibility === "hidden" || style.visibility === "collapse") return false;
   if (style.opacity !== "" && Number(style.opacity) === 0) return false;
+  if (style.contentVisibility === "hidden") return false;
   // A 0-size box with no children carries nothing.
   const rect = el.getBoundingClientRect();
   if (rect.width <= 0 && rect.height <= 0 && el.children.length === 0) return false;
+  if (isSrOnly(el, style)) return false;
   return true;
 }
 
@@ -2110,14 +2150,21 @@ function isVisible(el, style) {
  * (a <b>, <em>, <a> without background, etc.), so its text belongs to the same
  * text run. Elements with their own background/radius (badges, highlighted
  * labels) and block children are NOT inline-text-like: they get their own node.
+ *
+ * Anything that is not rendered (display:none, visibility:hidden, sr-only,
+ * <script>/<style>...) is also "folded" here, but with no text: returning true
+ * makes collectText descend into it, so the skip has to happen there. Only
+ * <br> and empty inline wrappers contribute words.
  */
 function isInlineTextLike(el, win) {
-  if (el.tagName === "BR" || SKIP_TAGS.has(el.tagName)) return true;
+  if (el.tagName === "BR") return true;
+  if (SKIP_TAGS.has(el.tagName)) return true;
   // A replaced element (an <img> is display:inline by default) is its own box,
   // never text to fold into the parent run.
   if (el.tagName === "IMG") return false;
   const style = win.getComputedStyle(el);
-  if (style.display === "none") return true;
+  if (!isRendered(el, win)) return true;
+  if (isSrOnly(el, style)) return true;
   if (!style.display.startsWith("inline")) return false;
   if (parseColor(style.backgroundColor) || px(style.borderTopLeftRadius) > 0) return false;
   if (style.backgroundImage && style.backgroundImage !== "none") return false;
@@ -2132,6 +2179,10 @@ function collectText(node, win) {
     } else if (child.nodeType === Node.ELEMENT_NODE) {
       if (child.tagName === "BR") {
         out += " ";
+      } else if (SKIP_TAGS.has(child.tagName) || !isRendered(child, win) || isSrOnly(child, win.getComputedStyle(child))) {
+        // Script payloads, display:none flashes, visually-hidden labels: their
+        // text is never painted, so it must not be folded into a parent run.
+        continue;
       } else if (isInlineTextLike(child, win)) {
         out += collectText(child, win);
       }

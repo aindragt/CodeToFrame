@@ -1,6 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-labelledby="title">
   <title id="title">CodeToFrame app icon - small</title>
   <rect width="16" height="16" rx="3.5" fill="#1e6f50"/>
-  <path fill="#ffffff" d="M1 1h1v1h-1zM2 1h1v1h-1zM3 1h1v1h-1zM4 1h1v1h-1zM11 1h1v1h-1zM12 1h1v1h-1zM13 1h1v1h-1zM14 1h1v1h-1zM1 2h1v1h-1zM2 2h1v1h-1zM3 2h1v1h-1zM4 2h1v1h-1zM11 2h1v1h-1zM12 2h1v1h-1zM13 2h1v1h-1zM14 2h1v1h-1zM1 3h1v1h-1zM2 3h1v1h-1zM13 3h1v1h-1zM14 3h1v1h-1zM1 4h1v1h-1zM2 4h1v1h-1zM13 4h1v1h-1zM14 4h1v1h-1zM1 11h1v1h-1zM2 11h1v1h-1zM13 11h1v1h-1zM14 11h1v1h-1zM1 13h1v1h-1zM2 13h1v1h-1zM3 13h1v1h-1zM4 13h1v1h-1zM11 13h1v1h-1zM12 13h1v1h-1zM13 13h1v1h-1zM14 13h1v1h-1zM1 14h1v1h-1zM2 14h1v1h-1zM3 14h1v1h-1zM4 14h1v1h-1zM11 14h1v1h-1zM12 14h1v1h-1zM13 14h1v1h-1zM14 14h1v1h-1z"/>
-  <path fill="#f0a63a" d="M5 3h1v1h-1zM5 4h1v1h-1zM6 4h1v1h-1zM5 5h1v1h-1zM6 5h1v1h-1zM7 5h1v1h-1zM4 6h1v1h-1zM5 6h1v1h-1zM6 6h1v1h-1zM7 6h1v1h-1zM3 7h1v1h-1zM4 7h1v1h-1zM5 7h1v1h-1zM6 7h1v1h-1zM7 7h1v1h-1zM2 8h1v1h-1zM3 8h1v1h-1zM4 8h1v1h-1zM5 8h1v1h-1zM6 8h1v1h-1zM7 8h1v1h-1zM1 9h1v1h-1zM2 9h1v1h-1zM3 9h1v1h-1zM4 9h1v1h-1zM5 9h1v1h-1zM6 9h1v1h-1zM7 9h1v1h-1zM4 10h1v1h-1zM5 10h1v1h-1zM6 10h1v1h-1zM7 10h1v1h-1zM5 11h1v1h-1zM6 11h1v1h-1zM8 11h1v1h-1zM9 11h1v1h-1zM5 12h1v1h-1zM8 12h1v1h-1zM9 12h1v1h-1z"/>
+  <path fill="#ffffff" d="M1.075 7L1.075 3.8A2.725 2.725 0 0 1 3.8 1.075L7 1.075A0.825 0.825 0 0 1 7 2.725L3.8 2.725A1.075 1.075 0 0 0 2.725 3.8L2.725 7A0.825 0.825 0 0 1 1.075 7Z"/>
+  <path fill="#ffffff" d="M14.925 7L14.925 3.8A2.725 2.725 0 0 0 12.2 1.075L9 1.075A0.825 0.825 0 0 0 9 2.725L12.2 2.725A1.075 1.075 0 0 1 13.275 3.8L13.275 7A0.825 0.825 0 0 0 14.925 7Z"/>
+  <path fill="#ffffff" d="M14.925 9L14.925 12.2A2.725 2.725 0 0 1 12.2 14.925L9 14.925A0.825 0.825 0 0 1 9 13.275L12.2 13.275A1.075 1.075 0 0 0 13.275 12.2L13.275 9A0.825 0.825 0 0 1 14.925 9Z"/>
+  <path fill="#ffffff" d="M1.075 9L1.075 12.2A2.725 2.725 0 0 0 3.8 14.925L7 14.925A0.825 0.825 0 0 0 7 13.275L3.8 13.275A1.075 1.075 0 0 1 2.725 12.2L2.725 9A0.825 0.825 0 0 0 1.075 9Z"/>
+  <path fill="#f0a63a" d="M5.3 3.32L5.3 12.095L7.325 10.25L8.648 13.175L10.025 12.572L8.648 9.638L11.195 9.638Z"/>
 </svg>

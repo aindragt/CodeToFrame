@@ -22,7 +22,13 @@ Figma canvas and the page appears as editable layers.
 No Figma plugin, no CodeToFrame account, no server, no upload. Everything runs
 locally in your browser.
 
-![Chrome rendering a page on the left, the same page pasted into Figma Desktop as editable layers on the right](docs/assets/chrome-vs-figma.png)
+![github.com/aindragt/CodeToFrame in Chrome on the left, the same capture pasted into Figma Desktop as layers on the right, and the Figma copy-back rendered as layers below](docs/assets/github-vs-figma.png)
+
+A real page, not a fixture: the live GitHub repository page captured by the
+unpacked extension and pasted into a new Figma Desktop file. All 200 layers came
+back from Figma's copy-back identical - 136 `FRAME`, 56 `TEXT`, 8
+`ROUNDED_RECTANGLE`. The details and the limits seen on that page are in
+[docs/VERIFICATION.md](docs/VERIFICATION.md#real-site-githubcomaindragtcodetoframe).
 
 ## Why CodeToFrame
 
@@ -132,7 +138,9 @@ is a build artifact and is not committed.)
 - Chrome does not allow extensions to run on `chrome://`, `chrome-extension://`,
   `devtools://`, `edge://`, `about:` and Chrome Web Store pages.
 - CodeToFrame captures what the page renders: content that is off-screen or not
-  yet loaded in a virtualised list is not included.
+  yet loaded in a virtualised list is not included. Hidden subtrees
+  (`display:none`, `visibility:hidden`, `opacity:0`) and visually hidden
+  `sr-only` labels are skipped - they contribute no layers and no text.
 - Large pages are capped at 400 elements and 24 levels deep; the popup reports
   `terpotong` (truncated) when the cap is hit.
 
@@ -194,7 +202,10 @@ and the popup button, and decodes the resulting clipboard payload. See
   usage rules
 - [spikes/clipboard-dump/STATUS-PASTE.md](spikes/clipboard-dump/STATUS-PASTE.md)
   — raw proof log from Figma Desktop and Figma in the browser
-- [docs/releases/v0.3.1.md](docs/releases/v0.3.1.md) — release notes
+- [docs/releases/v0.3.2.md](docs/releases/v0.3.2.md) - release notes (real-site
+  proof, hidden-text fix, transparent vector icons); [v0.3.1](docs/releases/v0.3.1.md)
+  - brand identity and first icon set
+- [docs/TODO.md](docs/TODO.md) - open follow-ups (next up: the popup UI redesign)
 
 ## License
 

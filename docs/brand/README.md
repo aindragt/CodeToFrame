@@ -34,9 +34,9 @@ No live text, rasters, gradients, filters, masks or strokes.
 | `codetoframe-symbol-small.svg` | Small-size cut: solid tiles, no gaps (use from 16 px to 48 px). |
 | `codetoframe-symbol-{black,white,mono}.svg` | One-colour mosaic symbols. |
 | `codetoframe-symbol-small-{black,white,mono}.svg` | One-colour small cuts. |
-| `codetoframe-app-icon.svg` | App icon master: symbol in white + amber on a brand-green rounded tile, for 128 px and up (mosaic). |
-| `codetoframe-app-icon-small.svg` | App icon small cut: 16 × 16 pixel bitmap, used for 16 / 32 / 48 px. |
-| `icons/icon{16,32,48,128,256,512}.png`, `icons/favicon.ico` | Raster app icons. `icon16` / `icon32` / `icon48` / `icon128` are also the extension icons in `extension/icons/`. |
+| `codetoframe-app-icon.svg` | App icon master, 256 × 256: white frame brackets + amber cursor on a brand-green rounded tile, flat vector, for 128 px and up. |
+| `codetoframe-app-icon-small.svg` | App icon small cut, 16 × 16 viewBox: the same symbol on the same tile with true arcs, flat vector, used for 16 / 32 / 48 px. |
+| `icons/icon{16,32,48,128,256,512}.png`, `icons/favicon.ico` | Transparent, anti-aliased raster app icons (alpha 0 outside the rounded tile, no white box). `icon16` / `icon32` / `icon48` / `icon128` are also the extension icons in `extension/icons/`. |
 
 ## Colour palette
 
@@ -101,8 +101,17 @@ other hues.
 - Contrast: every colour used for lettering is ≥ 3 : 1 on its intended
   background (see the table); the tagline is ≥ 4.9 : 1 on both light and dark.
 - Tested sizes: symbol at 16 / 32 / 48 / 64 px (small cut below 64 px, mosaic
-  from 64 px up); app icons rendered at 16, 32, 48, 128, 256 and 512 px, with
-  16 / 32 / 48 px drawn from the 16 × 16 bitmap so they stay pixel-crisp.
+  from 64 px up); app icons rendered at 16, 32, 48, 128, 256 and 512 px. The
+  app icon is the same geometry at every size: the 16 unit cut
+  (`codetoframe-app-icon-small.svg`, true arcs, fill only) is rasterised at 8×
+  and downsampled with Lanczos for 16 / 32 / 48 px, the 256 unit master for
+  128 px and up. Checked on the PNGs: RGBA, all four corners alpha 0, no white
+  halo (the only near-white edge pixels are the bracket anti-aliasing on the
+  green tile), and a headless-Chromium render of the SVG matches the 256 px PNG
+  (mean absolute difference 0.42 / 255).
+- `extension/icons/icon{16,32,48,128}.png` are byte copies of
+  `icons/icon{16,32,48,128}.png`; `extension/manifest.json` keeps the
+  `icons/icon16|32|48|128.png` paths.
 - Not done: no trademark clearance search (do one before registering the mark);
   no print proof of the CMYK values.
 

@@ -6,7 +6,8 @@ Figma Desktop and checked against the scene JSON and the clipboard copy-back,
 and for visual features against Chrome's pixels as well — a node-count PASS once
 hid a missing badge label and missing bold. The paste path was also spot-checked
 in Figma in the browser (`figma.com`); see
-[Figma in the browser](#figma-in-the-browser-figmacom). The raw log with every
+[Figma in the browser](#figma-in-the-browser-figmacom) and
+[Real site](#real-site-githubcomaindragtcodetoframe). The raw log with every
 recorded result is
 [`spikes/clipboard-dump/STATUS-PASTE.md`](../spikes/clipboard-dump/STATUS-PASTE.md).
 
@@ -19,6 +20,8 @@ recorded result is
 | Real font text (TrueType glyph outlines, `derivedTextData`) | proven |
 | Chrome extension: generate + copy, then Ctrl+V in Figma | proven, measured |
 | Paste into Figma in the browser (`figma.com` in Chrome, new Drafts design file) | proven, spot check with the real extension (13 of 13 layers came back identical in the clipboard copy-back: 5 `FRAME`, 6 `TEXT`, 1 `ROUNDED_RECTANGLE`; sizes, fills incl. a 3-stop linear gradient, drop shadow, corner radius, text strings, fonts and alignment unchanged. The UI shows editable `TEXT` and `FRAME` layers — see [Figma in the browser](#figma-in-the-browser-figmacom) and `STATUS-PASTE.md`) |
+| Hidden and visually hidden content (`display:none`, `visibility:hidden`, `opacity:0`, `<script>` JSON payloads, `sr-only` 1x1 clip-rect / `clip-path` labels) | fixed in v0.3.2; unit cases in `tools/dom-convert-test.mjs`, real page re-checked on github.com (12 junk text layers before, 0 leak markers after; see [Real site](#real-site-githubcomaindragtcodetoframe) and `STATUS-PASTE.md`) |
+| Real site: live `github.com/aindragt/CodeToFrame` captured by the unpacked extension, pasted into a new Figma Desktop file | proven, measured (200 layers pasted, 200/200 identical in the clipboard copy-back: 136 `FRAME`, 56 `TEXT`, 8 `ROUNDED_RECTANGLE`; fills, fonts, text strings and sizes unchanged; see [Real site](#real-site-githubcomaindragtcodetoframe)) |
 | Kerning from `GPOS` (`kern` feature: PairPos formats 1 and 2, extension lookups) and the legacy `kern` table (format 0) | proven in Figma, measured (bundled Inter pairs match Chrome/HarfBuzz exactly; `AVATAR To` glyph x 0/49.727/99.453/147.852/192.695/247.891/321.875/367.266; Figma ink width 510 vs Chrome 511 px, unkerned 549; see `STATUS-PASTE.md`) |
 | Bundled Inter weights: Regular, Medium, SemiBold, Bold | proven |
 | Labels inside styled spans/buttons (badges, pills) | proven |
@@ -53,9 +56,9 @@ measured in Figma Desktop; this check covers one fixture with a page frame, a
 card frame (gradient, drop shadow, 16 px radius), a row with a button and a
 rounded rectangle, and six text blocks.
 
-- **Payload:** fig-kiwi v110, 14 `nodeChanges` — `DOCUMENT` 1, `CANVAS` 1,
+- **Payload:** fig-kiwi v110, 14 `nodeChanges` - `DOCUMENT` 1, `CANVAS` 1,
   `FRAME` 5, `TEXT` 6, `ROUNDED_RECTANGLE` 1.
-- **Copy-back:** after `Ctrl+A` + `Ctrl+C` Figma returned 15 `nodeChanges` — the
+- **Copy-back:** after `Ctrl+A` + `Ctrl+C` Figma returned 15 `nodeChanges` - the
   same 13 scene layers (plus `DOCUMENT` and Figma's `Internal Only Canvas`) with
   the same names, types, sizes, fills, shadow, corner radii, text strings, fonts
   (`Inter` Regular/SemiBold/Bold at 14/16/22/34 px), line heights, letter
@@ -75,6 +78,57 @@ rounded rectangle, and six text blocks.
   121×34 button, which clips the second line — the wrapping limit described
   under *Wrapping* below. The paragraph's inline `<b>`/`<i>`/`<a>` words stay in
   one text block with the paragraph's single style, as documented under *Text*.
+
+## Real site (github.com/aindragt/CodeToFrame)
+
+Proof on a live, script-heavy page, on 2026-12-30: the unpacked extension in a
+separate Chrome profile captured `https://github.com/aindragt/CodeToFrame`
+(dark theme, 1371 x 7221 px) and the payload was pasted into a **new** Figma
+Desktop file (`Untitled`). The team file `PBL` was not touched.
+
+- **First paste, pre-fix converter (v0.3.1 code):** fig-kiwi v110, 230
+  `nodeChanges` - 228 layers (`FRAME` 145, `TEXT` 76, `ROUNDED_RECTANGLE` 7).
+  The copy-back returned the same 228 layers in the same order with identical
+  sizes, fills and fonts. But 12 of the 76 text layers (53,441 of 54,379
+  characters) were words the page never paints: JSON `<script
+  type="application/json">` payloads (`codeViewRepoRoute`, `docsUrl`, ...),
+  `display:none` session flash text (`You signed in with another tab or
+  window...`), hidden "You must be signed in..." / "You can't perform that
+  action..." messages, and 1 x 1 clipped `sr-only` labels (`Skip to content`,
+  `Navigation Menu`, `Appearance settings`, `Repository navigation`,
+  `Folders and files`, `Footer navigation`). See
+  `spikes/clipboard-dump/STATUS-PASTE.md`.
+- **Fix (v0.3.2, `extension/dom-to-scene.js`):** `isRendered()` (display,
+  visibility, opacity, content-visibility), `isSrOnly()` (a box of at most
+  2 x 2 px with overflow hidden/clip, any `clip: rect(...)` or `clip-path`),
+  `isVisible()` now rejects both, `isInlineTextLike()` folds non-rendered
+  elements with no text, and `collectText()` skips `SKIP_TAGS`, non-rendered and
+  sr-only children. Unit cases in `tools/dom-convert-test.mjs`
+  (`#hiddenwrap`, `#hiddenblock`, `#partial`, `#srwrap`).
+- **Re-capture with the fix (same live page):** 166 converted elements, 202
+  `nodeChanges` - `DOCUMENT` 1, `CANVAS` 1, `FRAME` 136, `TEXT` 56,
+  `ROUNDED_RECTANGLE` 8 - 809 characters of text, 0 hits for every leak marker,
+  visible sample text correct (`Products`, `Pricing`, `Sign in`, `aindragt`,
+  `CodeToFrame`, `Issues`, `About`, `Readme`, `MIT license`, ...).
+- **Re-paste and copy-back:** Figma returned 203 `nodeChanges` - the same 200
+  layers under `body.logged-out` plus `DOCUMENT`, the page `CANVAS` and Figma's
+  empty `Internal Only Canvas`. Per node type, size, fill paints (including
+  alpha), corner radius and transform are identical; all 56 text strings are
+  identical; fonts are `Inter` Regular 28 / Medium 3 / SemiBold 25 at 14 / 16 /
+  12 / 11 px, the same multiset as the payload. `{"props"`, `codeViewRepoRoute`,
+  `You signed in`, `Skip to content`, `Folders and files`, `Navigation Menu`,
+  `Appearance settings` occur 0 times in the copy-back.
+- **Screenshot:** [`github-vs-figma.png`](assets/github-vs-figma.png) - the live
+  page, the Figma Desktop paste (frame `body.logged-out` selected: 1371.2 x
+  7221.19, fill `#0D1117`), and the copy-back rendered as layers.
+- **Limits seen on this page (not regressions):** all 56 text layers fell back
+  to bundled Inter (the page's own `Mona Sans VF` files are not fetched by the
+  capture); the file list and README body sit beyond the 24-level depth cap and
+  are not captured; the captured viewport had 0 `IMAGE` paints. All captured
+  text uses 11 / 12 / 14 / 16 px (Regular, Medium, SemiBold); larger page
+  headings were not among the captured nodes. The header's
+  "Sign up" pill is a 75 x 32 white frame (radius 6) with a black `Sign up`
+  text layer inside it, matching the page.
 
 ## Measured, not guessed
 
@@ -247,7 +301,11 @@ Two rules that came out of getting the measurement wrong first:
   the clipboard as a raw string would not.
 - **Rendered DOM only.** The extension runs its DOM conversion in the page, so it
   can only capture what the page actually renders. Virtualized lists capture only
-  what is on screen.
+  what is on screen. Hidden subtrees (`display:none`, `visibility:hidden`,
+  `opacity:0`, `content-visibility:hidden`) and visually hidden `sr-only`
+  labels (a 1-2 px box with overflow hidden/clip, `clip: rect(...)` or a
+  `clip-path`) contribute no layers and no text; a 2 x 2 px or smaller box that
+  is not clipped is still captured (elements are capped at 400 per scene).
 - **Scene caps.** Scenes are capped at 400 elements and 24 levels deep, so a huge
   page is truncated rather than dropped.
 - **Figma schema.** The engine targets Figma's schema v110. If Figma changes it,

@@ -1017,3 +1017,73 @@ oleh Figma di browser, bukan hanya Figma Desktop.
   yang sama; klaim "Figma in the browser is untested" di README, VERIFICATION,
   dan catatan rilis v0.3.1 sudah diperbarui. Matriks lengkap tetap diukur di
   Figma Desktop; Figma Web baru diuji dengan satu fixture.
+
+## 2026-12-30 - Bukti situs nyata: github.com/aindragt/CodeToFrame (Figma Desktop, file baru `Untitled`)
+
+Tujuan: membuktikan alur penuh (ekstensi unpacked -> clipboard -> Ctrl+V) pada
+situs nyata yang berat skrip, bukan fixture. File tim `PBL` tidak disentuh;
+paste dilakukan di file Figma Desktop baru `Untitled`.
+
+- **Lingkungan:** Chrome uji terpisah (profil `iconcheck`, CDP 9344) berisi
+  ekstensi unpacked `extension/`; tab `https://github.com/aindragt/CodeToFrame`
+  (tema gelap, 1386 x 788 @ DPR 1.25, halaman 1371 x 7221 px). Capture lewat
+  tombol popup asli (`popup.html` -> `Capture this page`) sehingga jalur
+  `activeTab` ikut teruji; payload dibaca dari clipboard Windows lalu
+  di-unescape (`tools/unescape-chrome.mjs`) dan di-decode (`kiwi-schema`).
+- **Paste pertama (konverter v0.3.1, SEBELUM perbaikan):** fig-kiwi v110,
+  230 nodeChanges: DOCUMENT 1, CANVAS 1, FRAME 145, TEXT 76,
+  ROUNDED_RECTANGLE 7 = 228 layer. Copy-back Figma (`Ctrl+A`, `Ctrl+C`)
+  mengembalikan 228 layer yang sama, urutan, ukuran, fill dan font identik
+  (Inter Regular 41 / SemiBold 32 / Medium 3). Tetapi 12 dari 76 layer teks
+  (53.441 dari 54.379 karakter; 48.389 + 3.750 + 854 + 92 + 12 dari payload
+  JSON `<script type="application/json">` seperti `codeViewRepoRoute` dan
+  `docsUrl`, 240 karakter flash `display:none` `You signed in with another tab
+  or window...`, 53 + 42 + 43 karakter pesan "You must be signed in..." /
+  "You can't perform that action...", dan label `sr-only` 1 x 1 px: `Skip to
+  content`, `Navigation Menu`, `Appearance settings`, `Repository navigation`,
+  `Folders and files`, `Footer navigation`) adalah teks yang tidak pernah
+  dilukis halaman. Di Figma teks ini tampil sebagai gumpalan teks sampah.
+- **Akar masalah (di `extension/dom-to-scene.js`):** (1) `isInlineTextLike()`
+  memperlakukan `display:none` dan `SKIP_TAGS` sebagai "inline", sehingga
+  `collectText()` menelusuri `<script type="application/json">` dan flash
+  tersembunyi lalu melipat kata-katanya ke text run induk; (2) `isVisible()`
+  menerima kotak 1 x 1 px yang di-clip (`clip: rect(...)`,
+  `clip-path: inset(50%)`, `overflow: hidden`) sebagai terlihat.
+- **Perbaikan:** `isRendered(el, win)` (display, visibility, opacity,
+  content-visibility), `isSrOnly(el, style)` (kotak <= 2 x 2 px dengan
+  overflow hidden/clip, `clip: rect(...)`, atau `clip-path` apa pun),
+  `isVisible()` memakai keduanya, `isInlineTextLike()` melipat elemen
+  non-rendered tanpa teks, dan `collectText()` melewati `SKIP_TAGS`,
+  anak non-rendered dan anak sr-only (serta tetap memberi spasi untuk `<br>`).
+  Kasus uji baru di `tools/dom-convert-test.mjs`: `#hiddenwrap` (display:none,
+  visibility:hidden, opacity:0, script JSON di dalam wrapper), `#hiddenblock`,
+  `#partial` (`<react-partial>` dengan script JSON), `#srwrap` (clip-rect dan
+  clip-path di sebelah teks terlihat). `npm test` dan `npm run test:e2e` PASS.
+- **Capture ulang dengan perbaikan (halaman live yang sama):** 166 elemen
+  terkonversi, 202 nodeChanges: DOCUMENT 1, CANVAS 1, FRAME 136, TEXT 56,
+  ROUNDED_RECTANGLE 8 = 200 layer, 809 karakter teks. Semua penghitung bocor 0
+  (`codeViewRepoRoute`, `You signed in`, `Skip to content`, `Folders and files`,
+  `Navigation Menu`, `Repository navigation`, `Appearance settings`, `docsUrl`,
+  `{"props"`). Contoh teks terlihat benar: `Products`, `Pricing`, `Sign in`,
+  `aindragt`, `CodeToFrame`, `Issues`, `Topics`, `About`, `Readme`,
+  `MIT license`, `Languages`, `© 2026 GitHub, Inc.`, `Do not share my personal
+  information`.
+- **Paste ulang + copy-back (konverter v0.3.2):** Figma mengembalikan 203
+  nodeChanges: 200 layer yang sama di bawah `body.logged-out` (FRAME 136,
+  TEXT 56, ROUNDED_RECTANGLE 8) + DOCUMENT, CANVAS halaman, dan `Internal Only
+  Canvas` kosong milik Figma. Per node: tipe, ukuran, fill (termasuk alpha),
+  corner radius dan transform identik; 56 dari 56 string teks identik; font
+  Inter Regular 28 / Medium 3 / SemiBold 25 pada 14 / 16 / 12 / 11 px, multiset
+  yang sama dengan payload. Semua penanda bocor 0 di copy-back. Frame
+  `body.logged-out` di panel Figma: 1371.2 x 7221.19, fill `#0D1117`.
+- **Bukti gambar:** `docs/assets/github-vs-figma.png` - halaman live (Chrome,
+  gelap), hasil paste di Figma Desktop (frame terpilih), dan copy-back yang
+  dirender sebagai layer (fill + teks).
+- **Batas yang terlihat di halaman ini (bukan regresi):** ke-56 layer teks
+  jatuh ke Inter bawaan karena file font halaman (`Mona Sans VF`) tidak diambil
+  oleh capture; daftar file dan isi README berada di kedalaman > 24 sehingga
+  tidak tertangkap (kotak `div.Box_2__zaRucd` 904 x 6078 px tetap ada sebagai
+  rounded rectangle kosong); viewport yang tertangkap punya 0 paint `IMAGE`;
+  semua teks yang tertangkap 11 / 12 / 14 / 16 px (Regular, Medium, SemiBold);
+heading besar tidak termasuk node yang tertangkap. Pill `Sign up` adalah FRAME putih
+  75 x 32 radius 6 dengan layer TEXT hitam `Sign up` di dalamnya.

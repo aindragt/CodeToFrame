@@ -64,6 +64,12 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
     <p id="p1" class="prose">Click <a href="#">here</a> to go and <b>read</b> more.</p>
     <li id="li1">Parent item<ul><li>Child item</li></ul></li>
     <div id="mixed" class="card">Own label <span class="badge">New</span></div>
+    <div id="hiddenwrap" class="card"><span style="display:block;">Visible label</span><div style="display:none"><span>You signed in with another tab</span></div><span style="visibility:hidden;">Hidden word</span><span style="opacity:0;">Ghost word</span><script type="application/json" id="jsonpayload">{"payload":{"codeViewRepoRoute":{"path":"/"}}}</script></div>
+    <div id="hiddenblock" class="card"><p style="display:none;">Never painted</p><p>After hidden</p></div>
+    <react-partial id="partial" style="display:block;"><script type="application/json">{"props":{"docsUrl":"https://example.test"}}</script></react-partial>
+    <div id="srwrap"><a id="srskip" href="#" style="position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0px, 0px, 0px, 0px);">Skip to content</a>
+    <span id="sronly" style="position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);">Folders and files</span>
+    <span id="srtext">Visible sibling</span></div>
   <div id="bordered" class="card" style="border: 2px solid #336699; background: rgba(255, 0, 0, 0.5); opacity: 0.8;">
     <span style="display:block;">Inside</span>
   </div>
@@ -292,6 +298,10 @@ try {
       p1: grab("#p1"),
       li1: grab("#li1"),
       mixed: grab("#mixed"),
+      hiddenwrap: grab("#hiddenwrap"),
+      hiddenblock: grab("#hiddenblock"),
+      partial: grab("#partial"),
+      srwrap: grab("#srwrap"),
       tree: grab("#root"),
       wrap: grab("#wrap"),
       grad: grab("#grad"),
@@ -353,6 +363,24 @@ try {
   const labelCount = (mixedText.match(/Own label/g) || []).length;
   assert(labelCount === 1, `Own label appeared ${labelCount} times, expected once: ${mixedText}`);
   assert(mixedText.includes("New"), "badge label missing");
+
+  // Hidden content must not leak into the scene: display:none flashes and
+  // <script type="application/json"> payloads were folded into the parent's
+  // text run, and visually-hidden (1x1 clipped) labels became text nodes.
+  const hw = JSON.stringify(results.hiddenwrap);
+  assert(hw.includes("Visible label"), `hiddenwrap lost its visible text: ${hw}`);
+  for (const leak of ["You signed in", "Hidden word", "Ghost word", "codeViewRepoRoute"]) {
+    assert(!hw.includes(leak), `hidden content leaked into the scene: ${leak}`);
+  }
+  const hb = JSON.stringify(results.hiddenblock);
+  assert(!hb.includes("Never painted") && hb.includes("After hidden"), `display:none block leaked: ${hb}`);
+  assert(!JSON.stringify(results.partial).includes("docsUrl"), `JSON script payload leaked: ${JSON.stringify(results.partial)}`);
+  const sr = JSON.stringify(results.srwrap);
+  assert(sr.includes("Visible sibling"), `sr-only wrapper lost its visible text: ${sr}`);
+  assert(!sr.includes("Skip to content"), `sr-only clip-rect text leaked: ${sr}`);
+  assert(!sr.includes("Folders and files"), `sr-only clip-path text leaked: ${sr}`);
+  assert(!JSON.stringify(results.tree).includes("codeViewRepoRoute") && !JSON.stringify(results.tree).includes("You signed in") && !JSON.stringify(results.tree).includes("Folders and files"),
+    "hidden text leaked into the whole tree");
 
   const rootChildren = results.tree.elements[0].frame.children;
   const byName = (name) =>
