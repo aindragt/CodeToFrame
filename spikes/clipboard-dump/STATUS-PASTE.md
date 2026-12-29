@@ -454,3 +454,65 @@ kalau pengguna memberi izin saat itu juga. Bersihkan hasil percobaan dengan
   bergeser, 0 hilang/ekstra. Figma ditutup, entri plugin `ctf-*` di
   `%APPDATA%\Figma\settings.json` dibersihkan (26 entri, hanya manifest SP-01
   dan SP-05). View terakhir 100%.
+
+## 2026-12-29 - Colour hints (ekspansi 9 stop ala Blink)
+
+- Computed style Chrome mempertahankan hint: `linear-gradient(to right,
+  rgb(255, 0, 0), 120%, rgb(0, 0, 255))` dan `-20%` tetap ada; `in oklab`
+  diserialisasi `linear-gradient(to right in oklab, ...)` sehingga tetap
+  di-skip parser.
+- Perilaku render Chrome dicocokkan dengan algoritma Blink
+  `ReplaceColorHintsWithColorStops`: hint relatif `H` di antara stop A (p0) dan
+  B (p1), bobot `C(P) = P^(ln 0.5 / ln H)`. Hint diganti 9 stop: jika `H > 0.5`
+  -> `h(7+y)/13` untuk y=0..6 lalu `h+(1-h)/3`, `h+2(1-h)/3`; jika `H <= 0.5`
+  -> `h/3`, `2h/3`, lalu `h+(1-h)y/13` untuk y=0..6. Di konverter hint
+  di-expand ke stop biasa (`expandHints` di akhir `parseStops`), jadi engine
+  Rust/WASM tidak berubah.
+- Fix-up CSS pada stop+hint: stop pertama null -> 0, terakhir null -> 1,
+  posisi monotonik (hint ikut); gap stop tanpa posisi diisi rata tanpa
+  menghitung hint. `H <= 0` -> stop B disisipkan di posisi A (hard switch);
+  `H >= 1` -> stop A disisipkan di posisi B. Hint di ujung, dua hint
+  berurutan, atau part tanpa warna dengan >1 token -> layer di-skip. Stop di
+  luar 0..1 di-crop: stop di dalam dibiarkan, stop batas 0/1 ditambah dengan
+  warna hasil `gradientColorAt`; semua di luar -> dua stop datar.
+- Bukti model vs Chrome (`hint-probe.png`, headless 400x120 DPR 1,
+  `verify-hint.py`): `red,25%,blue`, `red,75%,blue`, dan
+  `red,20%,green60,80%,blue` maxdiff 1.3-1.4/255 di 400 piksel per baris;
+  `red,-20%,blue` dan `red,120%,blue` maxdiff 0.0.
+- Unit test (`node tools/dom-convert-test.mjs`): fixture `#hint`
+  (`red 10%, 30%, blue 90%` -> 11 stop posisi 0.1, 0.1667, 0.2333, 0.3,
+  0.3462, 0.3923, 0.4385, 0.4846, 0.5308, 0.5769, 0.9; warna `#ff0000`,
+  `#b5004a`, `#970068`, `#800080`, `#72008d`, `#65009a`, `#5900a6`, `#4e00b1`,
+  `#4400bb`, `#3a00c5`, `#0000ff`), `#hintout` (0,1 semua merah), `#hintlow`
+  (0,0,1 merah lalu biru), `#hintrep` (>=40 stop, `#800080` di 15/120);
+  `#oklab` tetap skip. PASS.
+- E2E extension (`node tools/extension-manifest-e2e.mjs`, Chrome headed
+  dpr 1.25): fixture `.g-hint` 120x40 `linear-gradient(to right, #ff0000, 25%,
+  #0000ff)` di `.grads` (kini `flex-wrap: wrap`). Payload final:
+  nodeChanges=39, gradient paint=8, `Grad Hint` 11 stop posisi 0, 0.0833,
+  0.1667, 0.25, 0.3077, 0.3654, 0.4231, 0.4808, 0.5385, 0.5962, 1; stop 0.25
+  = (0.5, 0, 0.5); transform linear identitas. PASS.
+- Bukti Figma Desktop (PBL, Page 1, zoom 100%, DPR layar 1.25): 8 probe rect
+  120x120 (`hint-probe.html` via `wasm-build-scene.mjs`): H1 linear hint 25%,
+  H2 linear hint 75%, H3 hint ganda (20% dan 80%), H4 radial circle
+  closest-side hint 20%, H5 conic from 0deg hint 30%, H6 hint 120% (merah
+  solid), H7 hint -20% (hard switch di x=0), H8 repeating-linear 90deg
+  `red 0 10px, 15px, blue 20px` (73 stop).
+- Pengukuran piksel (`hint-clean.png`, `measure-hint.py`, rata-rata 3x3):
+  H1-H7 58/58 sampel lulus, diff maksimum 3/255 dari model CSS (toleransi
+  28/255), termasuk pusat radial dan 8 arah conic + dua sisi seam utara.
+  H8: 25/29 sampel lulus; 4 meleset di dekat batas periode (x=39, 59, 61, 99)
+  karena artefak render Figma di sekitar x=50% (pita biru/merah lokal pada
+  pola 73 stop), bukan salah stop. `red,25%,blue` H1 di y=30 -> (129,0,127)
+  vs model (128,0,128); H2 di y=75 -> (173,0,81) vs (173,0,82).
+- Copy-back (`hint-copyback.html`, 3.807 nodeChanges = baseline 3.799 + 8
+  probe): kedelapan node menyimpan stop list persis seperti scene JSON
+  (H1/H2/H4/H5 11 stop, H3 21, H6 2, H7 3, H8 73; maxPosDiff 0.0000,
+  maxColorDiff 0.000; `authoredStops` sama banyak), paint GRADIENT_LINEAR /
+  RADIAL / ANGULAR sesuai. Bukti baseline saat probe ter-paste: 3.807 node.
+- Pembersihan: probe dihapus plugin guard-ID sementara (lewat Actions
+  `Ctrl+/` -> "CTF Hint Cleanup"; `Ctrl+Alt+P` tidak menjalankan plugin di
+  sesi baru karena belum ada "last run"). Copy-back pasca-bersih
+  (`baseline-after.html`): nodeChanges 3.799, Page 1 direct children 44,
+  0 node "Hint". Figma ditutup, registry dibersihkan: 26 entri, manifest
+  hanya SP-01 (id 1) dan SP-05 (id 24).

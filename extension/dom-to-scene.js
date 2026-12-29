@@ -1,4 +1,4 @@
-// Ubah elemen DOM (dengan computed style) menjadi deskripsi scene untuk WASM.
+﻿// Ubah elemen DOM (dengan computed style) menjadi deskripsi scene untuk WASM.
 //
 // Dimuat sebagai classic script; lihat catatan di wasm.js.
 //
@@ -369,19 +369,29 @@ function parseConicPrelude(text, width, height) {
 }
 
 /**
- * Colour stops of one gradient. `positionOf(token)` maps a single position
- * token to gradient-space units (0..1 = the full gradient line) or null.
- * Returns stops with CSS fix-up applied (first missing -> 0, last -> 1, gaps
- * evenly spaced, positions clamped to be non-decreasing), or null when a stop
- * cannot be read (e.g. a colour hint) so the caller skips the layer.
+ * Colour stops and transition hints of one gradient. `positionOf(token)`
+ * maps a single position token to gradient-space units (0..1 = the full
+ * gradient line) or null. Returns stops with CSS fix-up applied (first missing
+ * -> 0, last -> 1, non-decreasing across stops and hints, gaps evenly spaced)
+ * and every hint already expanded into ordinary stops (see `expandHints`), or
+ * null when a stop cannot be read (unsupported colour syntax, hint at either
+ * end, two hints in a row) so the caller skips the layer.
  */
 function parseStops(stopParts, positionOf) {
-  const raw = [];
+  const items = [];
   for (const part of stopParts) {
     const toks = words(part);
     if (toks.length === 0) continue;
     const c = parseColor(toks[0], true);
-    if (!c) return null; // colour hint or unsupported colour syntax: skip layer
+    if (!c) {
+      // No leading colour: a transition hint is a single bare position.
+      // Anything else (unsupported colour syntax, two bare positions) skips.
+      if (toks.length !== 1) return null;
+      const p = positionOf(toks[0]);
+      if (p === null || !Number.isFinite(p)) return null;
+      items.push({ hint: p });
+      continue;
+    }
     const positions = [];
     for (const tok of toks.slice(1)) {
       const p = positionOf(tok);
@@ -389,37 +399,108 @@ function parseStops(stopParts, positionOf) {
       positions.push(p);
     }
     const color = hexWithAlpha(c);
-    if (positions.length === 0) raw.push({ color, position: null });
-    else for (const p of positions) raw.push({ color, position: p });
+    if (positions.length === 0) items.push({ color, position: null });
+    else for (const p of positions) items.push({ color, position: p });
   }
-  if (raw.length < 2) return null;
+  const stopIdx = [];
+  items.forEach((it, i) => {
+    if (!("hint" in it)) stopIdx.push(i);
+  });
+  if (stopIdx.length < 2) return null;
+  // A hint needs a colour stop on both sides and only one per gap.
+  if ("hint" in items[0] || "hint" in items[items.length - 1]) return null;
+  for (let i = 1; i < items.length; i++) {
+    if ("hint" in items[i] && "hint" in items[i - 1]) return null;
+  }
 
-  // Fill omitted positions the CSS way: first -> 0, last -> 1, gaps evenly.
-  if (raw[0].position === null) raw[0].position = 0;
-  if (raw[raw.length - 1].position === null) raw[raw.length - 1].position = 1;
-  let i = 0;
-  while (i < raw.length) {
-    if (raw[i].position !== null) {
-      i++;
+  // Fix-up 1/2: first colour stop without a position -> 0, last -> 1.
+  if (items[stopIdx[0]].position === null) items[stopIdx[0]].position = 0;
+  if (items[stopIdx[stopIdx.length - 1]].position === null) items[stopIdx[stopIdx.length - 1]].position = 1;
+  // Fix-up 3: a stop or hint before an earlier stop/hint takes that position.
+  let prev = -Infinity;
+  for (const it of items) {
+    if ("hint" in it) {
+      if (it.hint < prev) it.hint = prev;
+      prev = it.hint;
+    } else {
+      if (it.position === null) continue;
+      if (it.position < prev) it.position = prev;
+      prev = it.position;
+    }
+  }
+  // Fix-up 4: runs of unpositioned colour stops are evenly spaced between the
+  // colour stops around them (hints do not take part in the spacing).
+  for (let k = 0; k < stopIdx.length; ) {
+    if (items[stopIdx[k]].position !== null) {
+      k++;
       continue;
     }
-    let j = i;
-    while (j < raw.length && raw[j].position === null) j++;
-    const start = raw[i - 1].position;
-    const end = raw[j].position;
-    const n = j - i + 1;
-    for (let k = i; k < j; k++) {
-      raw[k].position = start + ((end - start) * (k - i + 1)) / n;
+    let e = k;
+    while (e < stopIdx.length && items[stopIdx[e]].position === null) e++;
+    const start = items[stopIdx[k - 1]].position;
+    const end = items[stopIdx[e]].position;
+    const n = e - k + 1;
+    for (let m = k; m < e; m++) {
+      items[stopIdx[m]].position = start + ((end - start) * (m - k + 1)) / n;
     }
-    i = j;
+    k = e;
   }
-  // Fix-up step 3: a position before an earlier one becomes equal to it.
-  let prev = -Infinity;
-  for (const s of raw) {
-    if (s.position < prev) s.position = prev;
-    prev = s.position;
+
+  const stops = [];
+  for (const it of items) {
+    if ("hint" in it) stops[stops.length - 1].hint = it.hint;
+    else stops.push({ color: it.color, position: it.position });
   }
-  return raw;
+  return expandHints(stops);
+}
+
+/**
+ * Replace each CSS transition hint with ordinary colour stops. A hint at
+ * relative position H between two stops (A at p0, B at p1) bends the blend so
+ * the halfway colour lands at H: the weight of B at relative point P is
+ * P^(ln 0.5 / ln H). Figma paints gradients with plain linear stop
+ * interpolation, so the curve is sampled exactly the way Blink does
+ * (`ReplaceColorHintsWithColorStops` in css_gradient_value.cc): 9 stops, 2 on
+ * the short side and 7 on the long side, each carrying the exact weight.
+ * Chrome draws that same polyline, so the result matches Chrome's rendering.
+ * H at or before the left stop becomes a hard switch right after it; H at or
+ * past the right stop holds the left colour until the right stop.
+ */
+function expandHints(stops) {
+  if (!stops.some((s) => s.hint !== undefined)) return stops;
+  const out = [];
+  for (let i = 0; i < stops.length; i++) {
+    const a = stops[i];
+    out.push({ color: a.color, position: a.position });
+    if (a.hint === undefined || i + 1 >= stops.length) continue;
+    const b = stops[i + 1];
+    const total = b.position - a.position;
+    if (!(total > 1e-9)) continue; // zero-length segment: already a hard edge
+    const h = (a.hint - a.position) / total;
+    if (h <= 0) {
+      out.push({ color: b.color, position: a.position });
+      continue;
+    }
+    if (h >= 1) {
+      out.push({ color: a.color, position: b.position });
+      continue;
+    }
+    const gamma = Math.log(0.5) / Math.log(h);
+    const rel = [];
+    if (h > 1 - h) {
+      // Hint closer to the right stop: 7 samples before it, 2 after.
+      for (let y = 0; y < 7; y++) rel.push((h * (7 + y)) / 13);
+      rel.push(h + (1 - h) / 3, h + ((1 - h) * 2) / 3);
+    } else {
+      // Hint closer to the left stop: 2 samples before it, 7 after.
+      rel.push(h / 3, (h * 2) / 3);
+      for (let y = 0; y < 7; y++) rel.push(h + ((1 - h) * y) / 13);
+    }
+    for (const p of rel) {
+      out.push({ color: mixHex(a.color, b.color, Math.pow(p, gamma)), position: a.position + p * total });
+    }
+  }
+  return out;
 }
 
 /** Parse `#rrggbbaa` -> [r, g, b, a] 0..255 / 0..1, or null. */
@@ -446,23 +527,35 @@ function mixHex(a, b, f) {
 }
 
 /**
+ * Colour of a non-repeating stop list at gradient position x: clamped to the
+ * first/last colour outside the stops, linearly blended between neighbours
+ * (premultiplied, like CSS gradients). A zero-length segment is a hard edge.
+ */
+function gradientColorAt(stops, x) {
+  const first = stops[0];
+  if (x <= first.position) return first.color;
+  const last = stops[stops.length - 1];
+  if (x >= last.position) return last.color;
+  for (let i = 0; i < stops.length - 1; i++) {
+    const a = stops[i];
+    const b = stops[i + 1];
+    if (x >= a.position && x <= b.position) {
+      const span = b.position - a.position;
+      if (span < 1e-9) return a.color;
+      return mixHex(a.color, b.color, (x - a.position) / span);
+    }
+  }
+  return last.color;
+}
+
+/**
  * Colour of a repeating stop pattern at position x, where the pattern spans
  * `[stops[0].position, stops[last].position]` and repeats with that period.
  */
 function patternColorAt(stops, x, p0, period) {
   let t = x - p0;
   t -= Math.floor(t / period) * period; // [0, period)
-  const target = p0 + t;
-  for (let i = 0; i < stops.length - 1; i++) {
-    const a = stops[i];
-    const b = stops[i + 1];
-    if (target >= a.position && target <= b.position) {
-      const span = b.position - a.position;
-      if (span < 1e-9) return b.color;
-      return mixHex(a.color, b.color, (target - a.position) / span);
-    }
-  }
-  return stops[stops.length - 1].color;
+  return gradientColorAt(stops, p0 + t);
 }
 
 /**
@@ -510,14 +603,31 @@ function repeatStops(stops, maxStops = 256, limit = 1) {
   return out.map((s) => ({ color: s.color, position: Math.round(s.position * 10000) / 10000 }));
 }
 
-/** Non-repeating stops clamped into 0..1 (Figma stops cannot sit outside). */
-function clampStops(stops) {
-  let prev = 0;
-  return stops.map((s) => {
-    const p = Math.max(prev, Math.min(1, s.position));
-    prev = p;
-    return { color: s.color, position: Math.round(p * 10000) / 10000 };
-  });
+/**
+ * Non-repeating stops cropped to the 0..1 gradient line. Stops inside the box
+ * are left where they are (Figma already holds the first/last colour before
+ * the first and after the last stop). CSS also allows stops outside the box,
+ * e.g. after fix-up `red, 120%, blue` puts blue at 1.2: those are dropped and
+ * a boundary stop with the colour the gradient has at 0 or 1 is added, so the
+ * inside of the box keeps the CSS colours instead of having the out-of-range
+ * positions squashed into 0..1. Positions are rounded to 4 decimals.
+ */
+function cropStops(stops) {
+  const first = stops[0];
+  const last = stops[stops.length - 1];
+  const round4 = (p) => Math.round(Math.max(0, Math.min(1, p)) * 10000) / 10000;
+  if (!(first.position < -1e-6) && !(last.position > 1 + 1e-6)) {
+    return stops.map((s) => ({ color: s.color, position: round4(s.position) }));
+  }
+  const out = stops.filter((s) => s.position >= -1e-6 && s.position <= 1 + 1e-6);
+  if (first.position < -1e-6) out.unshift({ color: gradientColorAt(stops, 0), position: 0 });
+  if (last.position > 1 + 1e-6) out.push({ color: gradientColorAt(stops, 1), position: 1 });
+  if (out.length === 1) {
+    // Every stop fell outside the box: a flat colour across the whole line.
+    const c = out[0].color;
+    out.splice(0, 1, { color: c, position: 0 }, { color: c, position: 1 });
+  }
+  return out.map((s) => ({ color: s.color, position: round4(s.position) }));
 }
 
 /**
@@ -529,9 +639,10 @@ function clampStops(stops) {
  * Repeating variants expand to plain stops over 0..1. `cx/cy/rx/ry` are CSS
  * pixels from the box's top-left corner; `angle`/`from` are CSS degrees
  * (0 = up, clockwise). Colours are `#rrggbb[aa]`; positions are 0..1 of the
- * gradient line (linear/radial) or of a full turn (conic). Gradients with
- * colour hints, colour interpolation methods (`in oklab`), non-finite or
- * degenerate sizes are skipped.
+ * gradient line (linear/radial) or of a full turn (conic). Transition hints
+ * are expanded into plain stops (see `expandHints`). Gradients with colour
+ * interpolation methods (`in oklab`), non-finite or degenerate sizes are
+ * skipped.
  */
 function parseGradientLayer(layer, width, height) {
   const m = /^(repeating-)?(linear|radial|conic)-gradient\(/i.exec(layer);
@@ -563,7 +674,7 @@ function parseGradientLayer(layer, width, height) {
       return mm[2] === "%" ? n / 100 : n / lineLen;
     });
     if (!raw) return null;
-    const stops = repeating ? repeatStops(raw) : clampStops(raw);
+    const stops = repeating ? repeatStops(raw) : cropStops(raw);
     if (!stops) return null;
     return { kind: "linear", angle: round2(angle), stops };
   }
@@ -612,7 +723,7 @@ function parseGradientLayer(layer, width, height) {
       outRx = rx * limit;
       outRy = ry * limit;
     } else {
-      stops = clampStops(raw);
+      stops = cropStops(raw);
     }
     if (!stops) return null;
     return {
@@ -638,7 +749,7 @@ function parseGradientLayer(layer, width, height) {
     return deg === null ? null : deg / 360;
   });
   if (!raw) return null;
-  const stops = repeating ? repeatStops(raw) : clampStops(raw);
+  const stops = repeating ? repeatStops(raw) : cropStops(raw);
   if (!stops) return null;
   return {
     kind: "conic",
@@ -688,8 +799,8 @@ function imageModeFor(size, repeat, width, height) {
  *   { kind: "radial", cx, cy, rx, ry, stops }
  *   { kind: "conic", cx, cy, from, stops }
  *   { kind: "url", url, mode }
- * Unsupported layers (colour hints, `in oklab` interpolation, image-set(),
- * gradients with degenerate sizes) are skipped rather than approximated.
+ * Unsupported layers (`in oklab` interpolation, image-set(), gradients with
+ * degenerate sizes) are skipped rather than approximated.
  */
 function parseBackgroundLayers(style, width, height) {
   const value = style.backgroundImage;
@@ -1365,7 +1476,7 @@ function sceneFromElement(root, options = {}) {
     // A Range rect is the font's content area, so its top is NOT the line box
     // top: it already includes half-leading. Anchoring the node at that top and
     // telling the engine the exact baseline distance from it puts Figma's first
-    // baseline at origin.top + ascent — verified against glyph ink positions.
+    // baseline at origin.top + ascent â€” verified against glyph ink positions.
     const ascent = Math.round(fontAscent(style) * 100) / 100;
 
     const out = {

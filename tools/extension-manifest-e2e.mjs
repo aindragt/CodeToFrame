@@ -141,7 +141,8 @@ const PAGE = `<!doctype html>
   .b-dot { width: 96px; height: 48px; border: 3px dotted #1e6f50; }
   .b-sides { width: 96px; height: 48px; border: 2px solid #d64545; border-left-width: 6px; border-bottom: 0; }
   .b-double { width: 96px; height: 48px; background: #f0f0f0; border: 4px double #111111; }
-  .grads { display: flex; gap: 12px; margin-top: 14px; align-items: flex-start; }
+  .grads { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 14px; align-items: flex-start; }
+  .g-hint { width: 120px; height: 40px; background-image: linear-gradient(to right, #ff0000, 25%, #0000ff); }
   .g-radial { width: 120px; height: 80px; background-image: radial-gradient(circle 40px at 30px 20px, #ff0000 0%, #0000ff 100%); }
   .g-conic { width: 96px; height: 96px; background-image: conic-gradient(from 45deg at 50% 50%, #ff0000 0deg, #00ff00 120deg, #0000ff 240deg, #ff0000 360deg); }
   .g-rep { width: 120px; height: 40px; background-image: repeating-linear-gradient(90deg, #ff0000 0px, #ff0000 10px, #0000ff 10px, #0000ff 20px); }
@@ -178,6 +179,7 @@ const PAGE = `<!doctype html>
       <div class="g-radial" data-name="Grad Radial"></div>
       <div class="g-conic" data-name="Grad Conic"></div>
       <div class="g-rep" data-name="Grad Repeat"></div>
+      <div class="g-hint" data-name="Grad Hint"></div>
     </div>
   </div>
 </body></html>`;
@@ -573,6 +575,27 @@ function assertPayloadFeatures(label, msg, borderComputed) {
     const t = lp.transform;
     if (!ok || !alt || !close(t.m00, 1) || !close(t.m11, 1)) {
       throw new Error(label + ": Grad Repeat stops/transform wrong: " + JSON.stringify({ pos, t }));
+    }
+  }
+
+  // Transition hint: `#ff0000, 25%, #0000ff` across 120px. H = 0.25, so the
+  // blend follows P^0.5 through 9 sampled stops (2 before the hint, 7 after)
+  // and the halfway colour #800080 sits exactly at 25% (30px).
+  const hp = gradPaintOf("Grad Hint", "GRADIENT_LINEAR");
+  if (!hp || hp.stops?.length !== 11) {
+    throw new Error(label + ": Grad Hint should expand to 11 stops, got " + JSON.stringify(hp?.stops?.map((s) => s.position)));
+  }
+  {
+    const pos = hp.stops.map((s) => s.position);
+    const want = [0, 0.0833, 0.1667, 0.25, 0.3077, 0.3654, 0.4231, 0.4808, 0.5385, 0.5962, 1];
+    const ok = pos.every((p, i) => close(p, want[i], 2e-3));
+    const mid = hp.stops[3];
+    const ends = hp.stops[0].color.r === 1 && hp.stops[0].color.b === 0 &&
+      hp.stops[10].color.r === 0 && hp.stops[10].color.b === 1;
+    const t = hp.transform;
+    if (!ok || !ends || !close(mid.color.r, 0.5, 2e-3) || !close(mid.color.b, 0.5, 2e-3) ||
+        !close(t.m00, 1) || !close(t.m11, 1)) {
+      throw new Error(label + ": Grad Hint stops/transform wrong: " + JSON.stringify({ pos, mid, t }));
     }
   }
 

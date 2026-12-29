@@ -58,6 +58,9 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
   <div id="replinear" style="width: 200px; height: 20px; background-image: repeating-linear-gradient(45deg, red 0 10px, blue 10px 20px);"></div>
   <div id="repradial" style="width: 100px; height: 100px; background-image: repeating-radial-gradient(circle closest-side at 50px 50px, red 0 10px, blue 10px 20px);"></div>
   <div id="hint" style="width: 100px; height: 40px; background-image: linear-gradient(red 10%, 30%, blue 90%);"></div>
+  <div id="hintout" style="width: 100px; height: 40px; background-image: linear-gradient(to right, red, 120%, blue);"></div>
+  <div id="hintlow" style="width: 100px; height: 40px; background-image: linear-gradient(to right, red, -20%, blue);"></div>
+  <div id="hintrep" style="width: 120px; height: 40px; background-image: repeating-linear-gradient(90deg, red 0px 10px, 15px, blue 20px);"></div>
   <div id="oklab" style="width: 100px; height: 40px; background-image: radial-gradient(in oklab, red, blue);"></div>
   <div id="gradmulti" style="width: 100px; height: 40px; background-image: radial-gradient(circle at 20% 20%, red, blue), conic-gradient(from 90deg, red, blue), linear-gradient(red, blue);"></div>
   <div id="imgs">
@@ -186,6 +189,9 @@ try {
       replinear: grab("#replinear"),
       repradial: grab("#repradial"),
       hint: grab("#hint"),
+      hintout: grab("#hintout"),
+      hintlow: grab("#hintlow"),
+      hintrep: grab("#hintrep"),
       oklab: grab("#oklab"),
       gradmulti: grab("#gradmulti"),
       imgs: imgs.scene,
@@ -337,9 +343,48 @@ try {
   assert(rl.stops.some((s) => s.color === "#ff0000") && rl.stops.some((s) => s.color === "#0000ff"),
     `repeating linear must alternate both colours: ${JSON.stringify(rl.stops.slice(0, 6))}`);
 
-  // Colour hints and colour interpolation methods are skipped, not approximated.
-  const hint = results.hint.elements[0].frame;
-  assert(!hint.layers, `colour hint gradient must be skipped: ${JSON.stringify(hint.layers)}`);
+  // Colour hints expand into ordinary stops the way Blink draws them (9 stops
+  // per hint, weight P^(ln 0.5 / ln H)). `red 10%, 30%, blue 90%`: the hint
+  // sits at H = 0.25 of the 0.1..0.9 segment, so 2 samples go before it
+  // (0.1667, 0.2333) and 7 after (0.3 .. 0.5769), with the halfway colour
+  // #800080 exactly at the hint.
+  const hint = results.hint.elements[0].frame.layers[0];
+  assert(hint && hint.kind === "linear" && hint.angle === 180 && hint.stops.length === 11,
+    `colour hint expands to 11 stops: ${JSON.stringify(hint)}`);
+  const hintPos = hint.stops.map((s) => s.position).join(",");
+  assert(hintPos === "0.1,0.1667,0.2333,0.3,0.3462,0.3923,0.4385,0.4846,0.5308,0.5769,0.9",
+    `colour hint stop positions: ${hintPos}`);
+  assert(hint.stops[0].color === "#ff0000" && hint.stops[10].color === "#0000ff" &&
+    hint.stops[1].color === "#b5004a" && hint.stops[2].color === "#970068" &&
+    hint.stops[3].color === "#800080" && hint.stops[4].color === "#72008d" &&
+    hint.stops[9].color === "#3a00c5",
+    `colour hint stop colours: ${JSON.stringify(hint.stops)}`);
+
+  // Hints at or beyond the stops: `red, 120%, blue` fixes up to blue at 1.2,
+  // so the box is solid red (cropped, not squashed); `red, -20%, blue` fixes
+  // the hint to 0 and is solid blue after the first pixel.
+  const hintout = results.hintout.elements[0].frame.layers[0];
+  const hintoutPos = (hintout?.stops || []).map((s) => s.position).join(",");
+  assert(hintout && hintoutPos === "0,1" && hintout.stops.every((s) => s.color === "#ff0000"),
+    `hint past the right stop holds the left colour: ${JSON.stringify(hintout)}`);
+  const hintlow = results.hintlow.elements[0].frame.layers[0];
+  const hintlowPos = (hintlow?.stops || []).map((s) => s.position).join(",");
+  assert(hintlow && hintlowPos === "0,0,1" && hintlow.stops[0].color === "#ff0000" &&
+    hintlow.stops[1].color === "#0000ff" && hintlow.stops[2].color === "#0000ff",
+    `hint before the left stop switches immediately: ${JSON.stringify(hintlow)}`);
+
+  // A hint inside a repeating pattern: 10px red / 5px blend / 5px blue per
+  // 20px period across 120px. H = 0.5 is a plain linear blend (9 samples per
+  // period), so the pattern tiles 6 times with no jump at the period seams.
+  const hintrep = results.hintrep.elements[0].frame.layers[0];
+  assert(hintrep && hintrep.kind === "linear" && hintrep.angle === 90 &&
+    hintrep.stops.length >= 40 && hintrep.stops[0].position === 0 &&
+    hintrep.stops[hintrep.stops.length - 1].position === 1,
+    `repeating gradient with hint: ${JSON.stringify(hintrep && { n: hintrep.stops.length })}`);
+  assert(hintrep.stops.some((s) => s.color === "#800080" && near(s.position, 15 / 120)),
+    `repeating hint keeps the halfway colour at 15px: ${JSON.stringify(hintrep.stops.slice(0, 12))}`);
+
+  // Colour interpolation methods are skipped, not approximated.
   const oklab = results.oklab.elements[0].frame;
   assert(!oklab.layers, `in oklab gradient must be skipped: ${JSON.stringify(oklab.layers)}`);
 

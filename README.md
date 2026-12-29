@@ -34,7 +34,8 @@ and the Windows clipboard format. Everything runs locally.
 | CSS `radial-gradient(...)` (circle/ellipse, explicit lengths or %, closest/farthest side/corner, `at <position>`) | proven in Figma, measured (centre, 50% ring, edge and clamp samples within tolerance at 100% zoom; stored transform identical to the computed one; see `STATUS-PASTE.md`) |
 | CSS `conic-gradient(...)` (`from <angle>`, `at <position>`, quadrant/sector stops) | proven in Figma, measured (all four quadrants at `from 0deg` and `from 45deg at 30% 70%` match CSS orientation; stored `GRADIENT_ANGULAR` transform identical; see `STATUS-PASTE.md`) |
 | Repeating gradients (`repeating-linear/radial/conic-gradient`) | proven in Figma, measured (linear stripes, radial rings incl. corners past the ending shape, 12 conic sectors; see `STATUS-PASTE.md`) |
-| Colour hints inside gradients, `in oklab` and other colour interpolation methods | not yet (the converter skips the layer rather than approximates it) |
+| Colour hints inside gradients (`red, 25%, blue`, multiple hints, hints outside 0..100%) | proven in Figma, measured (linear/radial/conic: 58/58 samples within 3/255 of the CSS model; stored stops identical; see `STATUS-PASTE.md`) |
+| `in oklab` and other colour interpolation methods | not yet (the converter skips the layer rather than approximates it) |
 
 "Proven" above means it was pasted into Figma Desktop and the node count was
 measured before and after — and, since a node-count PASS once hid a missing
@@ -181,9 +182,20 @@ what has not. Two rules that came out of getting the measurement wrong first:
   included); for `repeating-radial-gradient` the tiling continues to the
   farthest box corner and the radii are scaled by the same factor, because CSS
   keeps repeating past the ending shape while Figma clips beyond the last stop.
-  Colour hints inside a gradient, `in <colour-space>` interpolation methods and
-  other layer types (`image-set()`, `element()`) are skipped rather than
-  approximated.
+  Colour hints (`red, 25%, blue`) are expanded in the converter into ordinary
+  stops, so Figma receives the same 9-stop approximation Chrome's Blink
+  renderer uses (weights `P^(ln 0.5 / ln H)` between the neighbouring colour
+  stops); hints at or outside the segment collapse to a hard switch, stops
+  outside 0..1 are cropped with a boundary stop interpolated at 0 or 1, and a
+  hint on the first/last stop or a colourless part with more than one token
+  skips the layer. Measured in Figma Desktop: 58/58 samples on linear (H=0.25,
+  H=0.75), multi-hint, radial, conic and out-of-range probes within 3/255 of
+  the model, and all stored stop lists match the scene JSON exactly. A
+  repeating-gradient probe that also carries a hint stores all 73 stops
+  correctly, but Figma's own painting of that pattern glitches around x=50%
+  (25/29 samples within tolerance; see `STATUS-PASTE.md`).
+  `in <colour-space>` interpolation methods and other layer types
+  (`image-set()`, `element()`) are skipped rather than approximated.
 - `box-shadow` is emitted as Figma `DROP_SHADOW` / `INNER_SHADOW` effects:
   CSS `blur` maps to Figma `radius`, CSS `spread` to Figma `spread`, colour alpha
   to the effect colour. `border-radius` shadows use the node radius.
