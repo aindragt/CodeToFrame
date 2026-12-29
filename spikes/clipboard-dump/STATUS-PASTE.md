@@ -725,3 +725,98 @@ kalau pengguna memberi izin saat itu juga. Bersihkan hasil percobaan dengan
   kecuali sessionID sementara CANVAS "Internal Only Canvas" (20005479 ->
   20005480) dan dua node yang parentIndex-nya menunjuk canvas itu. Figma
   ditutup, registry dibersihkan: 26 entri (SP-01 id 1, SP-05 id 24).
+
+## 2026-12-29 - CFF/OTF outlines (Type 2 charstrings) in Figma
+
+- `crates/core/src/font/cff.rs` (new): reads the `CFF ` table of `OTTO`
+  fonts — CFF 1 INDEX structures, Top DICT, Private DICT and local `Subrs`,
+  CID-keyed `FDArray`/`FDSelect` (formats 0 and 3), Global Subrs — and runs
+  Type 2 charstrings: stems and hintmask/cntrmask, moveto/lineto families,
+  rrcurveto, rcurveline/rlinecurve, vvcurveto/hhcurveto, vhcurveto/hvcurveto
+  with the optional final operand, flex/hflex/hflex1/flex1, callsubr/callgsubr
+  with the 107/1131/32768 bias, arithmetic, `trans` array and `ifelse`.
+  Cubic curves are converted to quadratic segments (the only curve kind the
+  Figma glyph blob format has) by recursive subdivision with the error bound
+  sqrt(3)/36 * |third difference| at tolerance 0.0003 em.
+- `TrueType::parse`: accepts an `OTTO` file with a `CFF ` table (needs `head`,
+  `hhea`, `maxp`, `hmtx`, `cmap`, `CFF `; no `glyf`/`loca`); `glyph_contours`
+  dispatches to the CFF interpreter. A `CFF2` table is rejected with "this is a
+  CFF2 (variable) OpenType font; variable fonts are not supported yet".
+  Limits: `seac` (four-argument `endchar`) accents are not composed; CFF2
+  variable fonts are rejected.
+- Validation against fontTools on the whole fonts (temporary integration test,
+  removed after the run; fontTools BoundsPen with cubics vs our quadratic chain):
+  - Source Sans 3 Regular OTF (334,924 bytes, 1000 upm, 2478 glyphs): every
+    glyph, 2469 with outlines (9 empty), advances equal `hmtx` exactly, worst
+    exact bounds difference 0.078 font units (gid 1851). Release timing: parse
+    0.18 ms, all glyphs 20.5 ms.
+  - Noto Sans JP Regular, CID-keyed OTF (4,533,028 bytes, 1000 upm, 17,936
+    glyphs, 18 FDArray font dicts, FDSelect format 3, up to 8827 local subrs):
+    every glyph, 17,932 with outlines, advances exact, worst bounds difference
+    0.272 units (gid 9694). Release timing: parse 1.16 ms, all glyphs 433 ms
+    (debug test harness).
+  - The comparison caught a real bug: in `vhcurveto`/`hvcurveto` the optional
+    fifth operand belongs to the axis of the last control point (dy3 for
+    vhcurveto, dx3 for hvcurveto); it had been placed on the other axis, which
+    moved Source Sans `omega` (gid 852) bounds by 694 units. After the fix:
+    0.078 units.
+- Permanent tests: `font::cff::tests` (INDEX parsing, DICT numbers, cubic to
+  quad deviation under 0.06 units on a quarter circle) and
+  `cff_otf_reads_outlines_subroutines_and_kerning` in `font::tests`, using a
+  new 2,296-byte asset `crates/core/assets/fonts/SourceSans3-Regular-subset.otf`
+  (Source Sans 3 Regular subset to `.notdef A T V o eacute`, OFL 1.1, license
+  in `LICENSE-SourceSans.txt`). The subset's charstrings call global and local
+  subroutines; the test checks family "Source Sans 3" / "Regular", 6 glyphs,
+  advances, exact bounds of A/V/T/o/eacute within 1 unit of fontTools, GPOS
+  kern values (A/V -14, A/T -55, T/o -66, V/V +10, o/A zero), and that
+  renaming the table record to `CFF2` is rejected. `cargo test --lib font`:
+  11 passed. WASM rebuilt: 1997.8 KB (2,045,765 bytes).
+- Probe scene `cff-probe-scene.json` (6,491,176 bytes with the two fonts):
+  - `div#t1` 512x67 -> "Kerning AVATAR To", 56 px, Source Sans 3 Regular from
+    `SourceSans3-Regular.otf` (334,924 bytes). Layout 436.8 x 67.2, baseline y
+    52.472, 15 glyphs at x = 0, 32.03, 59.81, 79.24, 109.87, 123.65, 154.28,
+    193.70, 223.38, 251.44, 278.82, 306.60, 337.06, 380.13, 406.45; advances
+    (em) 0.579, 0.496, 0.347, 0.547, 0.246, 0.547, 0.504, 0.544, 0.515, 0.544,
+    0.536, 0.544, 0.569, 0.536, 0.542.
+  - `div#t2` 512x53 -> "設計 CodeToFrame 你好", 44 px, Noto Sans JP Regular
+    from `NotoSansJP-Regular.otf` (4,533,028 bytes, CID-keyed). Layout
+    479.776 x 52.8, baseline y 45.584, 15 glyphs at x = 0, 44.00, 97.86,
+    125.93, 152.59, 179.87, 203.06, 226.16, 252.82, 276.14, 292.03, 316.80,
+    357.54, 391.78, 435.78; advances 1.000, 1.000, 0.638, 0.606, 0.620, 0.554,
+    0.599, 0.606, 0.552, 0.388, 0.563, 0.926, 0.554, 1.000, 1.000.
+  - Paste payload `cff-probe.html` 53,307 chars, 7 nodeChanges, 30 blobs.
+  - First run used "设计"; Noto Sans JP has no cmap entry for those simplified
+    characters (U+8BBE / U+8BA1), so Chrome fell back to a system CJK font and
+    the engine dropped them. Re-ran with "設計" (U+8A2D / U+8A08, both in the
+    font: cid37635 / cid37558).
+- Chrome reference `cff-ref.png` (700x375 at DPR 1.25): ink row bands y 41..105
+  and y 186..236.
+- Figma Desktop (PBL, Page 1, zoom 100%): pasted `div#p1` 560x300; copy-back
+  (`cf-copyback.html`) 8 nodeChanges, 24 blobs. Glyph x, glyph y, advances and
+  layoutSize of both texts equal the payload arrays exactly; fontName and
+  fontMetaData family "Source Sans 3" / "Noto Sans JP", style "Regular";
+  lineHeight 1.326 and 1.448. So Figma renders the quadratic chains converted
+  from CFF cubics, including the CID-keyed CJK font.
+- Pixel measurement (`cf-clean.png` vs `cff-ref.png`, `measure-cff.py`): Figma
+  white frame at x 535..1233, y 354..727 (699x374 px screen).
+  - Row 1 Source Sans 3: Figma ink x 36..571 width 536, y 41..104 (64);
+    Chrome x 36..572 width 537, y 41..105 (65). MAD 6.71/255 over 44,736 px
+    (best shift dx=0, dy=1; 1,771 px >64). 10 ink runs in both; per-run
+    start/end differences are 0 or -1 px.
+  - Row 2 Noto Sans JP (CID): Figma ink x 32..626 width 595, y 186..235 (50);
+    Chrome x 32..627 width 596, y 186..236 (51). MAD 10.30/255 over 34,950 px
+    (best shift dx=1, dy=0; 2,151 px >64). Ink runs 14 vs 15: Chrome splits
+    "Co" (286-314 | 316-342) where a 1-px gap closes in Figma (285-342); every
+    other run start/end agrees within 1 px. The larger MAD than Inter is
+    system-font rasterisation (CJK hinted strokes), not placement.
+- Cleanup: temporary guard plugin "CTF CFF Cleanup" removes only a direct page
+  child FRAME `div#p1` 560x300 whose two children are `div#t1` 512x67
+  "Kerning AVATAR To" and `div#t2` 512x53 "設計 CodeToFrame 你好". Both the
+  first-run probe and the final probe were removed through Quick Actions
+  (Ctrl+/ -> type -> wait -> screenshot -> Enter; once Enter was ignored
+  because another window took the foreground, refocusing Figma and pressing
+  Enter again worked). Post-clean copy-back (`cf-baseline-after.html`):
+  3,799 nodeChanges, Page 1 direct children 44, 0 probe-like nodes; identical
+  to `kp-baseline-after.html` except the temporary canvas sessionID
+  (20005479 -> 20005481) and two parentIndex references to it. Figma closed,
+  registry cleaned back to 26 entries (SP-01 id 1, SP-05 id 24).

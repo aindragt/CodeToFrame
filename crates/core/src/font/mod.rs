@@ -1,11 +1,13 @@
 //! Dependency-free TrueType/sfnt reader.
 //!
-//! Supports: `head`, `hhea`, `maxp`, `hmtx`, `cmap` (formats 4 and 12), `loca`,
-//! `glyf` (simple + composite glyphs) and `name`. Font collections (`.ttc`)
-//! are read as their first face. CFF-flavoured fonts are rejected with a
-//! clear error.
+//! Supports: `head`, `hhea`, `maxp`, `hmtx`, `cmap` (formats 4 and 12), `name`,
+//! `loca`/`glyf` (TrueType outlines, simple + composite glyphs) or `CFF `
+//! (Type 2 charstrings, converted to quadratic segments), and `GPOS`/`kern`.
+//! Font collections (`.ttc`) are read as their first face. CFF2 (variable)
+//! fonts are rejected with a clear error.
 
 pub mod blob;
+pub mod cff;
 
 use super::Error;
 
@@ -68,6 +70,9 @@ pub struct TrueType {
     index_to_loc_format: i16,
     cmap_sub: usize,
     cmap_format: u16,
+    /// Present for `OTTO` fonts whose outlines live in a `CFF ` table; `glyf`
+    /// fonts leave this empty.
+    cff: Option<cff::CffFont>,
     /// Kerning lookups from the `kern` OpenType feature, in feature order.
     /// Each lookup holds its PairPos subtables in order; the first matching
     /// subtable of a lookup is applied, and every lookup contributes.
@@ -217,13 +222,21 @@ impl TrueType {
                 .map(|(_, t)| *t)
         };
 
-        if find("CFF ").is_some() || find("CFF2").is_some() {
+        if find("CFF2").is_some() {
             return Err(Error(
-                "this is a CFF/PostScript-flavoured OpenType font; convert it to TrueType outlines first"
+                "this is a CFF2 (variable) OpenType font; variable fonts are not supported yet"
                     .into(),
             ));
         }
-        for need in ["head", "hhea", "maxp", "hmtx", "cmap", "loca", "glyf"] {
+        let has_cff = find("CFF ").is_some();
+        let mut needed = vec!["head", "hhea", "maxp", "hmtx", "cmap"];
+        if has_cff {
+            needed.push("CFF ");
+        } else {
+            needed.push("loca");
+            needed.push("glyf");
+        }
+        for need in needed {
             if find(need).is_none() {
                 return Err(Error(format!("font is missing the `{need}` table")));
             }
@@ -232,6 +245,13 @@ impl TrueType {
         let head = find("head").unwrap();
         let units_per_em = u16_at(&data, head.offset + 18)?;
         let index_to_loc_format = i16_at(&data, head.offset + 50)?;
+
+        let cff = if has_cff {
+            let table = find("CFF ").unwrap();
+            Some(cff::parse(&data, table.offset, units_per_em)?)
+        } else {
+            None
+        };
 
         let hhea = find("hhea").unwrap();
         let ascender = i16_at(&data, hhea.offset + 4)?;
@@ -299,6 +319,7 @@ impl TrueType {
             index_to_loc_format,
             cmap_sub,
             cmap_format,
+            cff,
             gpos_kern,
         })
     }
@@ -634,6 +655,9 @@ impl TrueType {
     fn glyph_contours_depth(&self, gid: u16, depth: u32) -> Result<Vec<Contour>, Error> {
         if depth > 8 {
             return Err(Error("composite glyph nesting too deep".into()));
+        }
+        if let Some(cff) = &self.cff {
+            return cff.contours(&self.data, gid);
         }
         let glyf = self.table("glyf").unwrap();
         let start = glyf.offset + self.loca(gid)?;
@@ -1095,5 +1119,106 @@ mod tests {
         let gid = font.glyph_for_char('é').unwrap();
         let contours = font.glyph_contours(gid).unwrap();
         assert!(contours.len() >= 2, "accent composite should have 2+ contours");
+    }
+
+    #[test]
+    fn cff_otf_reads_outlines_subroutines_and_kerning() {
+        // Source Sans 3 Regular subset (OFL), glyphs .notdef A T V o eacute.
+        // Its charstrings call both global and local subroutines; expected
+        // bounds and advances come from fontTools on the same file.
+        let bytes = include_bytes!("../../assets/fonts/SourceSans3-Regular-subset.otf");
+        assert_eq!(&bytes[0..4], b"OTTO");
+        let font = TrueType::parse(bytes.to_vec()).unwrap();
+        assert_eq!(font.units_per_em, 1000);
+        assert_eq!(font.family_name().as_deref(), Some("Source Sans 3"));
+        assert_eq!(font.subfamily_name().as_deref(), Some("Regular"));
+        assert_eq!(font.num_glyphs, 6);
+
+        // (char, advance, bounds x0 y0 x1 y1 from fontTools)
+        let expected: &[(char, f32, [f32; 4])] = &[
+            ('A', 544.0, [3.0, 0.0, 541.0, 656.0]),
+            ('V', 515.0, [0.0, 0.0, 515.0, 656.0]),
+            ('T', 536.0, [28.0, 0.0, 508.0, 656.0]),
+            ('o', 542.0, [46.0, -12.0, 496.0, 498.0]),
+            ('é', 496.0, [45.0, -12.0, 458.0, 735.0]),
+        ];
+        for &(ch, advance, want) in expected {
+            let gid = font.glyph_for_char(ch).unwrap_or_else(|| panic!("no cmap entry for {ch}"));
+            assert_eq!(font.advance_width(gid), advance, "advance of {ch}");
+            let contours = font.glyph_contours(gid).unwrap();
+            assert!(!contours.is_empty(), "{ch} has outlines");
+            // Exact bounds of lines and quadratic segments (CFF cubics were
+            // subdivided to quadratics within 0.3 units at 1000 upm).
+            let mut lo = [f32::MAX; 2];
+            let mut hi = [f32::MIN; 2];
+            let hit = |lo: &mut [f32; 2], hi: &mut [f32; 2], p: [f32; 2]| {
+                lo[0] = lo[0].min(p[0]);
+                lo[1] = lo[1].min(p[1]);
+                hi[0] = hi[0].max(p[0]);
+                hi[1] = hi[1].max(p[1]);
+            };
+            for c in &contours {
+                let mut cur = c.start;
+                hit(&mut lo, &mut hi, cur);
+                for seg in &c.segs {
+                    match seg {
+                        Seg::Line(p) => {
+                            hit(&mut lo, &mut hi, *p);
+                            cur = *p;
+                        }
+                        Seg::Quad(ctrl, p) => {
+                            hit(&mut lo, &mut hi, *p);
+                            for axis in 0..2 {
+                                let (a, b, e) = (cur[axis], ctrl[axis], p[axis]);
+                                let den = a - 2.0 * b + e;
+                                if den.abs() > 1e-6 {
+                                    let t = (a - b) / den;
+                                    if t > 0.0 && t < 1.0 {
+                                        let u = 1.0 - t;
+                                        let v = u * u * a + 2.0 * u * t * b + t * t * e;
+                                        lo[axis] = lo[axis].min(v);
+                                        hi[axis] = hi[axis].max(v);
+                                    }
+                                }
+                            }
+                            cur = *p;
+                        }
+                    }
+                }
+            }
+            let got = [lo[0], lo[1], hi[0], hi[1]];
+            for k in 0..4 {
+                assert!(
+                    (got[k] - want[k]).abs() < 1.0,
+                    "{ch} bounds {got:?} vs fontTools {want:?}"
+                );
+            }
+        }
+
+        // GPOS `kern` feature carried over by the subset: A/V -14, A/T -55,
+        // T/o -66, V/V +10; the class matrix covers o/A with a zero adjustment.
+        let pair = |a: char, b: char| {
+            font.kern(font.glyph_for_char(a).unwrap(), font.glyph_for_char(b).unwrap())
+        };
+        assert_eq!(pair('A', 'V'), Some(-14));
+        assert_eq!(pair('A', 'T'), Some(-55));
+        assert_eq!(pair('T', 'o'), Some(-66));
+        assert_eq!(pair('V', 'V'), Some(10));
+        assert_eq!(pair('o', 'A'), Some(0));
+
+        // A CFF2 (variable) table is rejected with a clear message instead of
+        // being read as CFF 1. Tag "CFF " -> "CFF2" keeps the same table size.
+        let mut cff2 = bytes.to_vec();
+        let num_tables = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+        let rec = (0..num_tables)
+            .map(|i| 12 + i * 16)
+            .find(|&r| &bytes[r..r + 4] == b"CFF ")
+            .expect("subset has a CFF table record");
+        cff2[rec..rec + 4].copy_from_slice(b"CFF2");
+        let err = match TrueType::parse(cff2) {
+            Ok(_) => panic!("CFF2 must be rejected"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("CFF2"), "unexpected error: {err}");
     }
 }

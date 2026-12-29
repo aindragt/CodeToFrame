@@ -19,7 +19,7 @@ and the Windows clipboard format. Everything runs locally.
 | Bundled Inter weights: Regular, Medium, SemiBold, Bold | proven |
 | Labels inside styled spans/buttons (badges, pills) | proven |
 | Font collections (`.ttc`, first face) and non-Inter TrueType fonts passed as base64 `font` in the scene JSON | proven in Figma, measured (Cambria from `cambria.ttc` and Microsoft YaHei from `msyh.ttc`: glyph x and layout size identical in copy-back; Figma ink widths 572/612 px vs Chrome 572/613, MAD 7.02/8.86 of 255; see `STATUS-PASTE.md`) |
-| CFF/OTF fonts | not yet |
+| CFF/OTF fonts (`CFF ` table: Type 2 charstrings, local/global subroutines, plain and CID-keyed `FDArray`/`FDSelect`; cubics converted to quadratic segments) passed as base64 `font` in the scene JSON | proven in Figma, measured (Source Sans 3 Regular and Noto Sans JP Regular CID: glyph x, advances and layout size identical in copy-back; Figma ink widths 536/595 px vs Chrome 537/596, MAD 6.71/10.30 of 255, every ink run within 1 px; see `STATUS-PASTE.md`) |
 | Multi-line wrapping (from browser line breaks, width + line-height) | proven |
 | Left/center/right text alignment | left verified in Figma by pixel measurement; center offset engine-tested |
 | Baseline placement from measured browser font ascent | proven in Figma (ink within ~0.2-0.4px on title/body) |
@@ -129,11 +129,13 @@ what has not. Two rules that came out of getting the measurement wrong first:
 - Every text layer uses the bundled Inter faces; the page's `font-family` is not
   matched yet. `font-weight` is mapped to the nearest bundled face (400, 500,
   600, 700). The engine can embed other fonts: a scene JSON text node with a
-  base64 `font` (TrueType/OpenType `glyf` outlines, or a `.ttc` collection whose
-  first face is used) renders with that font in Figma — proven with Cambria and
-  Microsoft YaHei. Limits: `.ttc` always takes face 0 (no face index), CFF/CFF2
-  outlines and variable-font axes are rejected, and the extension does not read
-  page font files yet.
+  base64 `font` (TrueType `glyf` outlines, CFF 1 outlines plain or CID-keyed, or
+  a `.ttc` collection whose first face is used) renders with that font in Figma
+  — proven with Cambria, Microsoft YaHei, Source Sans 3 (CFF) and Noto Sans JP
+  (CFF CID). Limits: `.ttc` always takes face 0 (no face index), CFF2/`OTTO`
+  variable fonts are rejected, the deprecated `seac` accent form in `endchar`
+  is not composed, characters missing from the font are dropped (no fallback),
+  and the extension does not read page font files yet.
 - Text wraps when the browser wrapped it into more than one line: the converter
   sends content width, line-height multiple and alignment, and the engine breaks
   lines with Inter's advances. Because page fonts are not Inter yet, a line can
