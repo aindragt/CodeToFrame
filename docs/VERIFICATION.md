@@ -1,10 +1,13 @@
 # Verification
 
-What has been proven in Figma Desktop, how it was measured, and where the
-measured edges are. Every row below was pasted into Figma Desktop and checked
-against the scene JSON and the clipboard copy-back, and for visual features
-against Chrome's pixels as well — a node-count PASS once hid a missing badge
-label and missing bold. The raw log with every recorded result is
+What has been proven in Figma Desktop and Figma in the browser, how it was
+measured, and where the measured edges are. Every row below was pasted into
+Figma Desktop and checked against the scene JSON and the clipboard copy-back,
+and for visual features against Chrome's pixels as well — a node-count PASS once
+hid a missing badge label and missing bold. The paste path was also spot-checked
+in Figma in the browser (`figma.com`); see
+[Figma in the browser](#figma-in-the-browser-figmacom). The raw log with every
+recorded result is
 [`spikes/clipboard-dump/STATUS-PASTE.md`](../spikes/clipboard-dump/STATUS-PASTE.md).
 
 ## Verification matrix
@@ -15,6 +18,7 @@ label and missing bold. The raw log with every recorded result is
 | Paste into Figma Desktop from a locally built payload | proven, measured |
 | Real font text (TrueType glyph outlines, `derivedTextData`) | proven |
 | Chrome extension: generate + copy, then Ctrl+V in Figma | proven, measured |
+| Paste into Figma in the browser (`figma.com` in Chrome, new Drafts design file) | proven, spot check with the real extension (13 of 13 layers came back identical in the clipboard copy-back: 5 `FRAME`, 6 `TEXT`, 1 `ROUNDED_RECTANGLE`; sizes, fills incl. a 3-stop linear gradient, drop shadow, corner radius, text strings, fonts and alignment unchanged. The UI shows editable `TEXT` and `FRAME` layers — see [Figma in the browser](#figma-in-the-browser-figmacom) and `STATUS-PASTE.md`) |
 | Kerning from `GPOS` (`kern` feature: PairPos formats 1 and 2, extension lookups) and the legacy `kern` table (format 0) | proven in Figma, measured (bundled Inter pairs match Chrome/HarfBuzz exactly; `AVATAR To` glyph x 0/49.727/99.453/147.852/192.695/247.891/321.875/367.266; Figma ink width 510 vs Chrome 511 px, unkerned 549; see `STATUS-PASTE.md`) |
 | Bundled Inter weights: Regular, Medium, SemiBold, Bold | proven |
 | Labels inside styled spans/buttons (badges, pills) | proven |
@@ -38,6 +42,39 @@ label and missing bold. The raw log with every recorded result is
 | Repeating gradients (`repeating-linear/radial/conic-gradient`) | proven in Figma, measured (linear stripes, radial rings incl. corners past the ending shape, 12 conic sectors; see `STATUS-PASTE.md`) |
 | Colour hints inside gradients (`red, 25%, blue`, multiple hints, hints outside 0..100%) | proven in Figma, measured (linear/radial/conic: 58/58 samples within 3/255 of the CSS model; stored stops identical; see `STATUS-PASTE.md`) |
 | `in <colour-space>` gradient interpolation (16 spaces: `srgb`, `srgb-linear`, `display-p3`, `a98-rgb`, `prophoto-rgb`, `rec2020`, `lab`, `lch`, `oklab`, `oklch`, `xyz`/`xyz-d65`, `xyz-d50`, `hsl`, `hwb`; hue methods `shorter`/`longer`/`increasing`/`decreasing`; with alpha and hints) | proven in Figma, measured (8 probes: 172/174 samples within 8/255, worst 7.2/255 on the steepest OKLCH sweep; stored stop lists identical to the scene JSON; see `STATUS-PASTE.md`) |
+
+## Figma in the browser (figma.com)
+
+Spot check on 2026-12-30 with the unpacked extension (v0.3.1, same engine as
+v0.3.0) in a separate Chrome 159 profile: the local fixture page was captured
+with `Ctrl+Shift+E`, a new Drafts design file was created on `figma.com`, and
+the payload was pasted with `Ctrl+V` in the canvas. The full matrix above was
+measured in Figma Desktop; this check covers one fixture with a page frame, a
+card frame (gradient, drop shadow, 16 px radius), a row with a button and a
+rounded rectangle, and six text blocks.
+
+- **Payload:** fig-kiwi v110, 14 `nodeChanges` — `DOCUMENT` 1, `CANVAS` 1,
+  `FRAME` 5, `TEXT` 6, `ROUNDED_RECTANGLE` 1.
+- **Copy-back:** after `Ctrl+A` + `Ctrl+C` Figma returned 15 `nodeChanges` — the
+  same 13 scene layers (plus `DOCUMENT` and Figma's `Internal Only Canvas`) with
+  the same names, types, sizes, fills, shadow, corner radii, text strings, fonts
+  (`Inter` Regular/SemiBold/Bold at 14/16/22/34 px), line heights, letter
+  spacing and alignment (`Capture page` stays centred). Figma omits
+  default-valued fields (`textAutoResize: NONE`, left alignment) when it writes
+  its own copy, so the comparison normalises absent enum fields to defaults.
+- **UI:** the layers appear in the Layers panel under `body` → `main`
+  (`WebPaste Fixture`, `div.row`, `div.card`, the two paragraphs); selecting a
+  text layer shows Inter typography, and selecting `div.card` shows the linear
+  gradient fill, drop shadow and 16 px radius. Screenshots:
+  [`figma-web-paste.png`](assets/figma-web-paste.png) (text layer selected) and
+  [`figma-web-paste-card.png`](assets/figma-web-paste-card.png) (card frame
+  selected).
+- **Observed edge (engine, not paste):** the fixture button uses the system
+  font `Segoe UI` (no `@font-face`), so the engine falls back to bundled Inter
+  SemiBold; the wider fallback wraps `Capture page` onto two lines inside the
+  121×34 button, which clips the second line — the wrapping limit described
+  under *Wrapping* below. The paragraph's inline `<b>`/`<i>`/`<a>` words stay in
+  one text block with the paragraph's single style, as documented under *Text*.
 
 ## Measured, not guessed
 

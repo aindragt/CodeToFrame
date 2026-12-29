@@ -962,3 +962,58 @@ kalau pengguna memberi izin saat itu juga. Bersihkan hasil percobaan dengan
   clipped image, and has a `wheel` action for safe canvas panning. The
   temporary plugin folder is under `%TEMP%\opencode\ctf-restore-plugin`
   (renamed, removed from the registry afterwards).
+
+## 2026-12-30 - Paste di Figma Web (figma.com, Chrome 159, file Drafts baru)
+
+Tujuan: menguji apakah payload clipboard CodeToFrame yang sama juga ditempel
+oleh Figma di browser, bukan hanya Figma Desktop.
+
+- Lingkungan: Chrome 159.0.8154.113, profil terisolasi berisi salinan sesi
+  login Figma (akun Free); ekstensi unpacked `extension/` (v0.3.1, mesin sama
+  dengan v0.3.0) dimuat lewat `Extensions.loadUnpacked`. Halaman uji: fixture
+  lokal `http://127.0.0.1:8137/index.html` (h1, 2 paragraf dengan
+  `<b>`/`<i>`/`<a>`, kartu gradien 135deg + shadow, tombol `Capture page`,
+  titik oranye 48px). File tujuan: file Drafts baru `Untitled`
+  (`figma.com/design/MtFiIcW4XiEKZVY8UUM9Es`); tidak ada file lain disentuh.
+- Capture: clipboard dikosongkan, `Ctrl+Shift+E` ditekan di jendela uji,
+  payload dibaca lewat `tools/read-clipboard.ps1` (60.686 char) lalu
+  di-unescape. figmeta: `pasteID 785411795`, `environment www.figma.com`,
+  `selectedNodeData 9746480:1|4|0|0`. fig-kiwi v110, 44.227 byte,
+  14 nodeChanges: DOCUMENT 1, CANVAS 1, FRAME 5, TEXT 6, ROUNDED_RECTANGLE 1.
+  (Chunk pesan dikompresi deflate, bukan zstd; decoder memakai fallback
+  `inflateRawSync`.)
+- Paste: kanvas diklik di file Drafts baru, `Ctrl+V` ditekan lewat input
+  keyboard Windows. Event `paste` di halaman menerima `text/html` 60.537 char
+  dengan marker `<!--(figma)` ter-escape (`&lt;!--(figma)`), persis seperti di
+  Desktop. Tidak ada dialog error; 13 layer muncul di panel Layers.
+- Copy-back: `Ctrl+A`, `Ctrl+C`; clipboard berisi HTML Format 65.197 char
+  dengan marker Figma. figmeta: `fileKey MtFiIcW4XiEKZVY8UUM9Es`,
+  `pasteID 195944826`, `selectedNodeData 1:2|4|0|0`. fig-kiwi v110,
+  47.997 byte, 15 nodeChanges = 13 layer yang sama + `DOCUMENT` + CANVAS
+  `Internal Only Canvas` milik Figma.
+- Perbandingan per nama node (13 vs 13): tipe, ukuran, fill, efek, corner
+  radius, string teks, font, fontSize, lineHeight, letterSpacing, dan
+  alignment identik. `body` FRAME 1486x376 fill putih; `main` 640x376;
+  `div.card` 560x105 dengan `GRADIENT_LINEAR` 3 stop (30/111/80@0.00,
+  53/153/106@0.55, 240/166/58@1.00, dengan transform), `DROP_SHADOW` radius 24
+  offset 0,10, radius sudut 16; `button` 121x34 fill rgb(30,111,80) radius 8;
+  `div.dot` ROUNDED_RECTANGLE 48x48 fill rgb(217,115,13) radius 24; keenam
+  TEXT cocok (Inter Regular/SemiBold/Bold 14/16/22/34 px; `Capture page`
+  tetap `textAlignHorizontal CENTER`). Satu-satunya beda di payload copy-back:
+  field enum yang bernilai default (`textAutoResize NONE`, alignment kiri)
+  tidak ditulis Figma, jadi decoder membacanya `undefined` (nilai default) -
+  nilai sebenarnya sama.
+- Bukti UI: `docs/assets/figma-web-paste.png` (layer TEXT terpilih, panel
+  Typography Inter Regular 16, line-height 24, letter-spacing -1.8px, fill
+  #344054) dan `docs/assets/figma-web-paste-card.png` (`div.card` terpilih:
+  frame 560x104.6, corner radius 16, Fill Linear, Effects Drop shadow).
+- Catatan visual: label tombol `Capture page` terpotong dua baris di dalam
+  kotak 121x34. Penyebabnya batas mesin yang sudah terdokumentasi, bukan
+  paste: tombol memakai font sistem `Segoe UI` tanpa `@font-face` sehingga
+  jatuh ke Inter SemiBold yang lebih lebar dan teks terbungkus (payload sudah
+  membawa 2 baseline). Kata `<b>`/`<i>`/`<a>` di paragraf tetap satu blok
+  teks dengan satu gaya paragraf (batas *Text* yang sudah ada).
+- Kesimpulan: jalur paste bekerja di Figma Web (`figma.com`) dengan payload
+  yang sama; klaim "Figma in the browser is untested" di README, VERIFICATION,
+  dan catatan rilis v0.3.1 sudah diperbarui. Matriks lengkap tetap diukur di
+  Figma Desktop; Figma Web baru diuji dengan satu fixture.

@@ -7,7 +7,7 @@
 
 # CodeToFrame
 
-**Copy a rendered webpage and paste it into Figma Desktop as editable layers.**
+**Copy a rendered webpage and paste it into Figma Desktop or Figma in the browser as editable layers.**
 
 [![Release](https://img.shields.io/github/v/release/aindragt/CodeToFrame?label=release&color=1e6f50)](https://github.com/aindragt/CodeToFrame/releases/latest)
 [![CI](https://github.com/aindragt/CodeToFrame/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aindragt/CodeToFrame/actions/workflows/ci.yml)
@@ -53,8 +53,13 @@ locally in your browser.
 | **Effects** | Drop shadows, multiple shadows and inset shadows from `box-shadow` |
 
 Every item above was pasted into Figma Desktop and verified against the scene
-JSON, the clipboard copy-back and — for visual features — Chrome's pixels. The
-measurements and edge cases are in [docs/VERIFICATION.md](docs/VERIFICATION.md).
+JSON, the clipboard copy-back and — for visual features — Chrome's pixels. Figma
+in the browser (`figma.com`) was spot-checked with the real extension and
+pasted the same native layers:
+
+![The fixture page pasted into a new design file on figma.com: layer tree with body, main, div.row and div.card, a text layer selected showing Inter typography, and the gradient card with its drop shadow on the canvas](docs/assets/figma-web-paste.png)
+
+The measurements and edge cases are in [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 ## How it works
 
@@ -65,8 +70,8 @@ measurements and edge cases are in [docs/VERIFICATION.md](docs/VERIFICATION.md).
 2. **Convert** — the Rust/WASM engine lays out text with real font metrics and
    kerning, draws glyph outlines and encodes the scene as a `fig-kiwi` payload in
    Figma's clipboard format.
-3. **Paste** — `Ctrl+V` in Figma Desktop turns the clipboard payload into native
-   layers.
+3. **Paste** — `Ctrl+V` in Figma Desktop or in a design file on `figma.com`
+   turns the clipboard payload into native layers.
 
 Design notes and the reverse-engineered details are in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -101,8 +106,9 @@ is a build artifact and is not committed.)
 
 - **Chrome or Chromium desktop on Windows** — the verified platform. Other
   operating systems have not been tested.
-- **Figma Desktop** — the paste path is verified there; Figma in the browser is
-  untested.
+- **Figma Desktop or Figma in the browser (`figma.com`)** — the paste path is
+  verified in both. The full verification matrix was measured in Figma Desktop;
+  Figma in the browser was spot-checked with the fixture shown above.
 - A Chrome Web Store listing is not available yet (tracked in
   [issue #1](https://github.com/aindragt/CodeToFrame/issues/1)); load the
   extension unpacked as above.
@@ -116,7 +122,8 @@ is a build artifact and is not committed.)
    - right-click the page and choose **CodeToFrame: capture this page**.
 3. A toast at the bottom of the page confirms the capture, for example
    `CodeToFrame: 38 elemen, 1 font halaman siap - tekan Ctrl+V di Figma`.
-4. Switch to Figma Desktop, click the canvas and press `Ctrl+V`.
+4. Switch to Figma Desktop or `figma.com` in a browser tab, click the canvas and
+   press `Ctrl+V`.
 
 ![The CodeToFrame popup after a capture, showing the element count and the next step](docs/assets/popup.png)
 
@@ -186,7 +193,7 @@ and the popup button, and decodes the resulting clipboard payload. See
 - [docs/brand/README.md](docs/brand/README.md) — logo files, colour palette and
   usage rules
 - [spikes/clipboard-dump/STATUS-PASTE.md](spikes/clipboard-dump/STATUS-PASTE.md)
-  — raw proof log from Figma Desktop
+  — raw proof log from Figma Desktop and Figma in the browser
 - [docs/releases/v0.3.1.md](docs/releases/v0.3.1.md) — release notes
 
 ## License

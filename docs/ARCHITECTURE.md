@@ -93,10 +93,11 @@ script extracts the fragment between the Figma markers and writes it to the
 clipboard as `text/html` through `navigator.clipboard.write`, with a plain-text
 fallback.
 
-### 4. Paste — Figma Desktop
+### 4. Paste - Figma Desktop and Figma in the browser
 
-`Ctrl+V` on a Figma canvas reads the clipboard HTML, decodes `data-buffer` and
-creates native layers. Figma does not re-lay out pasted text: it renders the
+`Ctrl+V` on a Figma canvas — in the desktop app or in a design file at
+`figma.com` — reads the clipboard HTML, decodes `data-buffer` and creates
+native layers. Figma does not re-lay out pasted text: it renders the
 glyph outlines, positions and advances carried in `derivedTextData`, which is why
 fonts travel inside the payload.
 
