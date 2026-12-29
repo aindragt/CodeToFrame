@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/codetoframe-logo-horizontal-dark.svg">
+    <img src="docs/brand/codetoframe-logo-horizontal.svg" alt="CodeToFrame — the page, as a frame" width="760">
+  </picture>
+</p>
+
 # CodeToFrame
 
 **Copy a rendered webpage and paste it into Figma Desktop as editable layers.**
@@ -176,6 +183,8 @@ and the popup button, and decodes the resulting clipboard payload. See
   it is built this way
 - [docs/VERIFICATION.md](docs/VERIFICATION.md) — feature verification matrix,
   measurements and detailed limits
+- [docs/brand/README.md](docs/brand/README.md) — logo files, colour palette and
+  usage rules
 - [spikes/clipboard-dump/STATUS-PASTE.md](spikes/clipboard-dump/STATUS-PASTE.md)
   — raw proof log from Figma Desktop
 - [docs/releases/v0.3.0.md](docs/releases/v0.3.0.md) — release notes
