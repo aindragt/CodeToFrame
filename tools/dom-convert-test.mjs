@@ -62,6 +62,28 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
   <div id="hintlow" style="width: 100px; height: 40px; background-image: linear-gradient(to right, red, -20%, blue);"></div>
   <div id="hintrep" style="width: 120px; height: 40px; background-image: repeating-linear-gradient(90deg, red 0px 10px, 15px, blue 20px);"></div>
   <div id="oklab" style="width: 100px; height: 40px; background-image: radial-gradient(in oklab, red, blue);"></div>
+  <div id="cs-oklab" style="width: 100px; height: 40px; background-image: linear-gradient(in oklab, rgb(255, 0, 0), rgb(0, 0, 255));"></div>
+  <div id="cs-oklch-longer" style="width: 100px; height: 40px; background-image: linear-gradient(to right in oklch longer hue, rgb(255, 0, 0), rgb(0, 255, 0));"></div>
+  <div id="cs-oklch-inc" style="width: 100px; height: 40px; background-image: linear-gradient(to right in oklch increasing hue, rgb(255, 0, 0), rgb(0, 0, 255));"></div>
+  <div id="cs-oklch-dec" style="width: 100px; height: 40px; background-image: linear-gradient(to right in oklch decreasing hue, rgb(255, 0, 0), rgb(0, 0, 255));"></div>
+  <div id="cs-hsl" style="width: 100px; height: 40px; background-image: linear-gradient(to right in hsl, rgb(255, 0, 0), rgb(0, 0, 255));"></div>
+  <div id="cs-hsl-longer" style="width: 100px; height: 40px; background-image: linear-gradient(to right in hsl longer hue, rgb(255, 0, 0), rgb(0, 0, 255));"></div>
+  <div id="cs-hwb" style="width: 100px; height: 40px; background-image: linear-gradient(to right in hwb, rgb(255, 0, 0), rgb(0, 0, 255));"></div>
+  <div id="cs-lab" style="width: 100px; height: 40px; background-image: linear-gradient(to right in lab, rgb(255, 0, 0), rgb(0, 0, 255));"></div>
+  <div id="cs-lch" style="width: 100px; height: 40px; background-image: linear-gradient(to right in lch, rgb(255, 0, 0), rgb(0, 0, 255));"></div>
+  <div id="cs-srgb-linear" style="width: 100px; height: 40px; background-image: linear-gradient(to right in srgb-linear, rgb(255, 0, 0), rgb(0, 0, 255));"></div>
+  <div id="cs-p3" style="width: 100px; height: 40px; background-image: linear-gradient(to right in display-p3, rgb(255, 0, 0), rgb(0, 0, 255));"></div>
+  <div id="cs-a98" style="width: 100px; height: 40px; background-image: linear-gradient(to right in a98-rgb, rgb(255, 0, 0), rgb(0, 0, 255));"></div>
+  <div id="cs-prophoto" style="width: 100px; height: 40px; background-image: linear-gradient(to right in prophoto-rgb, rgb(255, 0, 0), rgb(0, 0, 255));"></div>
+  <div id="cs-rec2020" style="width: 100px; height: 40px; background-image: linear-gradient(to right in rec2020, rgb(255, 0, 0), rgb(0, 0, 255));"></div>
+  <div id="cs-xyz" style="width: 100px; height: 40px; background-image: linear-gradient(to right in xyz, rgb(255, 0, 0), rgb(0, 0, 255));"></div>
+  <div id="cs-hint" style="width: 100px; height: 40px; background-image: linear-gradient(to right in oklab, rgb(255, 0, 0), 25%, rgb(0, 0, 255));"></div>
+  <div id="cs-alpha" style="width: 100px; height: 40px; background-image: linear-gradient(to right in oklab, rgba(255, 0, 0, 0.2), rgba(0, 0, 255, 0.8));"></div>
+  <div id="cs-gray" style="width: 100px; height: 40px; background-image: linear-gradient(to right in oklch, rgb(128, 128, 128), rgb(0, 0, 255));"></div>
+  <div id="cs-lch-gray" style="width: 100px; height: 40px; background-image: linear-gradient(to right in lch, rgb(128, 128, 128), rgb(0, 0, 255));"></div>
+  <div id="cs-hsl-longer-hint" style="width: 100px; height: 40px; background-image: linear-gradient(to right in hsl longer hue, rgb(255, 0, 0), 70%, rgb(0, 0, 255));"></div>
+  <div id="cs-radial" style="width: 100px; height: 40px; background-image: radial-gradient(in oklch, rgb(255, 0, 0), rgb(0, 0, 255));"></div>
+  <div id="cs-conic" style="width: 120px; height: 120px; background-image: conic-gradient(from 90deg in oklab, rgb(255, 0, 0), rgb(0, 0, 255));"></div>
   <div id="gradmulti" style="width: 100px; height: 40px; background-image: radial-gradient(circle at 20% 20%, red, blue), conic-gradient(from 90deg, red, blue), linear-gradient(red, blue);"></div>
   <div id="imgs">
     <img id="img1" src="/pixel.png" style="width: 40px; height: 30px; object-fit: contain;">
@@ -193,6 +215,28 @@ try {
       hintlow: grab("#hintlow"),
       hintrep: grab("#hintrep"),
       oklab: grab("#oklab"),
+      csOklab: grab("#cs-oklab"),
+      csOklchLonger: grab("#cs-oklch-longer"),
+      csOklchInc: grab("#cs-oklch-inc"),
+      csOklchDec: grab("#cs-oklch-dec"),
+      csHsl: grab("#cs-hsl"),
+      csHslLonger: grab("#cs-hsl-longer"),
+      csHwb: grab("#cs-hwb"),
+      csLab: grab("#cs-lab"),
+      csLch: grab("#cs-lch"),
+      csSrgbLinear: grab("#cs-srgb-linear"),
+      csP3: grab("#cs-p3"),
+      csA98: grab("#cs-a98"),
+      csProphoto: grab("#cs-prophoto"),
+      csRec2020: grab("#cs-rec2020"),
+      csXyz: grab("#cs-xyz"),
+      csHint: grab("#cs-hint"),
+      csAlpha: grab("#cs-alpha"),
+      csGray: grab("#cs-gray"),
+      csLchGray: grab("#cs-lch-gray"),
+      csHslLongerHint: grab("#cs-hsl-longer-hint"),
+      csRadial: grab("#cs-radial"),
+      csConic: grab("#cs-conic"),
       gradmulti: grab("#gradmulti"),
       imgs: imgs.scene,
       imgStats: imgs.stats,
@@ -384,9 +428,105 @@ try {
   assert(hintrep.stops.some((s) => s.color === "#800080" && near(s.position, 15 / 120)),
     `repeating hint keeps the halfway colour at 15px: ${JSON.stringify(hintrep.stops.slice(0, 12))}`);
 
-  // Colour interpolation methods are skipped, not approximated.
-  const oklab = results.oklab.elements[0].frame;
-  assert(!oklab.layers, `in oklab gradient must be skipped: ${JSON.stringify(oklab.layers)}`);
+  // Colour interpolation methods (`in <space> [<hue> hue]`): the blend is
+  // resampled into plain sRGB stops Figma can paint. Expected stop lists were
+  // checked against Chrome's own rendering pixel by pixel (see README).
+  const layerOf = (key) => results[key].elements[0].frame.layers?.[0];
+  const stopStr = (layer) => (layer?.stops || []).map((s) => `${s.color}@${s.position}`).join(",");
+  const ordered = (layer) => (layer?.stops || []).every((s, i) => i === 0 || s.position > layer.stops[i - 1].position);
+
+  const csOklab = layerOf("csOklab");
+  assert(csOklab && csOklab.kind === "linear" && csOklab.angle === 180 && csOklab.stops.length === 16,
+    `in oklab resamples to 16 stops: ${JSON.stringify(csOklab)}`);
+  assert(csOklab.stops[0].color === "#ff0000" && csOklab.stops[0].position === 0 &&
+    csOklab.stops[15].color === "#0000ff" && csOklab.stops[15].position === 1 &&
+    csOklab.stops[8].color === "#8c53a2" && csOklab.stops[8].position === 0.5,
+    `in oklab stops (midpoint is OKLab #8c53a2, not sRGB #800080): ${JSON.stringify(csOklab.stops)}`);
+  assert(ordered(csOklab), `in oklab stops must be strictly ordered: ${JSON.stringify(csOklab.stops)}`);
+
+  // oklch red -> green longer hue sweeps through magenta/blue/cyan; increasing
+  // and decreasing red -> blue go through orange/yellow vs magenta.
+  const csLonger = layerOf("csOklchLonger");
+  assert(csLonger && csLonger.angle === 90 && csLonger.stops.length === 34 &&
+    csLonger.stops.some((s) => s.color === "#e14eff" && s.position === 0.2813) &&
+    csLonger.stops.some((s) => s.color === "#00ff00" && s.position === 1) && ordered(csLonger),
+    `oklch longer hue: ${JSON.stringify(csLonger && csLonger.stops)}`);
+  const csInc = layerOf("csOklchInc");
+  assert(csInc && csInc.stops.length === 32 && ordered(csInc) &&
+    csInc.stops.some((s) => s.color === "#ea3800" && s.position === 0.125) &&
+    csInc.stops.some((s) => s.color === "#0000ff" && s.position === 1),
+    `oklch increasing hue: ${JSON.stringify(csInc && csInc.stops)}`);
+  const csDec = layerOf("csOklchDec");
+  assert(csDec && csDec.stops.length === 18 && ordered(csDec) &&
+    csDec.stops.some((s) => s.color === "#d400a0" && s.position === 0.375) &&
+    csDec.stops.some((s) => s.color === "#0000ff" && s.position === 1),
+    `oklch decreasing hue: ${JSON.stringify(csDec && csDec.stops)}`);
+
+  // Polar spaces with constant S/L (or W/B): hsl/hwb red -> blue shorter is
+  // linear in RGB through magenta, so only the 3 primaries + 2 midpoints are
+  // needed; hsl longer hue goes the other way round through yellow/cyan.
+  const hslStops = "#ff0000@0,#ff0080@0.25,#ff00ff@0.5,#8000ff@0.75,#0000ff@1";
+  assert(stopStr(layerOf("csHsl")) === hslStops, `in hsl: ${stopStr(layerOf("csHsl"))}`);
+  assert(stopStr(layerOf("csHslLonger")) === "#ff0000@0,#ffff00@0.25,#00ff00@0.5,#00ffff@0.75,#0000ff@1",
+    `in hsl longer hue: ${stopStr(layerOf("csHslLonger"))}`);
+  assert(stopStr(layerOf("csHwb")) === hslStops, `in hwb: ${stopStr(layerOf("csHwb"))}`);
+
+  const expectMid = (key, n, mid) => {
+    const l = layerOf(key);
+    const midStop = l?.stops?.find((s) => s.position === 0.5);
+    assert(l && l.kind === "linear" && l.stops.length === n && ordered(l) &&
+      l.stops[0].color === "#ff0000" && l.stops[n - 1].color === "#0000ff" &&
+      midStop && midStop.color === mid,
+      `${key}: expected ${n} stops with midpoint ${mid}: ${JSON.stringify(l && l.stops)}`);
+  };
+  expectMid("csLab", 15, "#c10088");
+  expectMid("csLch", 17, "#f50086");
+  expectMid("csSrgbLinear", 19, "#bc00bc");
+  expectMid("csP3", 8, "#800a91");
+  expectMid("csA98", 11, "#810081");
+  expectMid("csProphoto", 16, "#ba039d");
+  expectMid("csRec2020", 12, "#a21393");
+  expectMid("csXyz", 19, "#bc00bc");
+  assert(stopStr(layerOf("csXyz")) === stopStr(layerOf("csSrgbLinear")), "`in xyz` aliases xyz-d65");
+
+  // A hint in a non-sRGB space uses Blink's 9-stop expansion with colours
+  // mixed in that space: red, 25%, blue in oklab puts the halfway colour at
+  // 25% and samples 2 points before it / 7 after it.
+  const csHint = layerOf("csHint");
+  assert(csHint && csHint.stops.length === 46 && ordered(csHint) &&
+    csHint.stops[15].color === "#8c53a2" && csHint.stops[15].position === 0.25 &&
+    csHint.stops[0].position === 0 && csHint.stops[45].position === 1,
+    `in oklab hint: ${JSON.stringify(csHint && csHint.stops)}`);
+
+  // Premultiplied alpha in the interpolation space: alpha blends 0.2 -> 0.8
+  // linearly and the midpoint carries alpha 0.5 (0x80).
+  const csAlpha = layerOf("csAlpha");
+  assert(csAlpha && csAlpha.stops.length === 15 && ordered(csAlpha) &&
+    csAlpha.stops[0].color === "#ff000033" && csAlpha.stops[14].color === "#0000ffcc" &&
+    csAlpha.stops.some((s) => s.color === "#4441db80" && s.position === 0.5),
+    `in oklab alpha: ${JSON.stringify(csAlpha && csAlpha.stops)}`);
+
+  // Refused rather than guessed: grey -> colour in oklch/lch (Chrome's
+  // float-noise hue for greys is not reproducible), and a hint with a
+  // non-default hue method (Chrome re-applies the hue method to the generated
+  // stops and paints rainbow artefacts).
+  for (const key of ["csGray", "csLchGray", "csHslLongerHint"]) {
+    assert(!results[key].elements[0].frame.layers, `${key} must be skipped: ${JSON.stringify(results[key].elements[0].frame.layers)}`);
+  }
+
+  // The same interpolation works on radial and conic gradients.
+  const oklab = results.oklab.elements[0].frame.layers[0];
+  assert(oklab && oklab.kind === "radial" && oklab.stops.length === 16 &&
+    oklab.stops[8].color === "#8c53a2" && oklab.stops[8].position === 0.5 && ordered(oklab),
+    `radial in oklab: ${JSON.stringify(oklab)}`);
+  const csRadial = layerOf("csRadial");
+  assert(csRadial && csRadial.kind === "radial" && csRadial.stops.length === 18 &&
+    csRadial.stops[0].color === "#ff0000" && csRadial.stops[17].color === "#0000ff" && ordered(csRadial),
+    `radial in oklch: ${JSON.stringify(csRadial)}`);
+  const csConic = layerOf("csConic");
+  assert(csConic && csConic.kind === "conic" && csConic.from === 90 && csConic.stops.length === 16 &&
+    csConic.stops[8].color === "#8c53a2" && csConic.stops[8].position === 0.5 && ordered(csConic),
+    `conic in oklab: ${JSON.stringify(csConic)}`);
 
   // Multiple gradients in one background-image keep CSS order (first = topmost).
   const gm = results.gradmulti.elements[0].frame;

@@ -516,3 +516,91 @@ kalau pengguna memberi izin saat itu juga. Bersihkan hasil percobaan dengan
   (`baseline-after.html`): nodeChanges 3.799, Page 1 direct children 44,
   0 node "Hint". Figma ditutup, registry dibersihkan: 26 entri, manifest
   hanya SP-01 (id 1) dan SP-05 (id 24).
+
+## 2026-12-29 - Colour interpolation methods (`in <space>`)
+
+- Computed style Chrome 159.0.8154.113 mempertahankan metode interpolasi apa
+  adanya: `linear-gradient(to right in oklab, rgb(255, 0, 0), rgb(0, 0, 255))`,
+  `in oklch longer hue`, `in display-p3`, dst. `in bogus` dan
+  `in oklab longer hue` (hue method di ruang non-polar) tidak valid -> computed
+  `background-image: none`. Endpoint literal `oklch(...)`/`lab()`/`color()`
+  tetap literal di computed style (tidak dinormalisasi ke rgb) -> layer di-skip
+  parser warna.
+- Semua konversi warna CSS Color 4 dikerjakan di JS
+  (`extension/dom-to-scene.js`); engine Rust/WASM tidak berubah. Matriks +
+  transfer function untuk 16 ruang: srgb, srgb-linear, display-p3, a98-rgb,
+  prophoto-rgb, rec2020, lab, lch, oklab, oklch, xyz/xyz-d65, xyz-d50, hsl,
+  hwb. Interpolasi pakai alpha premultiplied (sudut hue tidak dipremultiply),
+  hue method `shorter|longer|increasing|decreasing`, hue `none` di-carry dari
+  endpoint lain, lalu clip per-kanal ke sRGB (Chrome teramati clip, bukan
+  chroma-reduction). `finishStops` melakukan resampling adaptif rekursif
+  (kedalaman <= 7, terima bila beda dengan interpolasi linear sRGB <= 1/255
+  pada depth >= 2) menjadi stop sRGB biasa; stop di luar 0..1 tetap di-crop
+  seperti sebelumnya.
+- Hint di ruang non-sRGB: ekspansi 9 stop Blink yang sama (`expandHints`),
+  tapi warna tiap stop dihitung dengan `mixInSpace` di ruang tersebut.
+- Bukti piksel Chrome (headless, 400 px per baris, DPR 1; `space-verify-gen.mjs`
+  + `compare-space.py`, 31 baris x 49 sampel, 2 baris di-skip): 29 baris lulus, worst 3/255
+  (a98-rgb), baris lain <= 2/255. Dua baris sengaja di-skip: `oklch` gray ->
+  biru dan `hsl longer hue` + hint.
+- Bukti 2D Chrome (`space-verify2d.mjs` + `compare-space2d.py`, 16 kasus
+  radial/conic/repeating): radial oklab circle 2/255, radial oklab hint 2,
+  radial oklch default 2, radial oklch px center 2, conic oklch 3 stop 2,
+  conic hsl increasing/longer 0, linear 45deg oklab 2, linear oklab alpha 1,
+  linear hsl hint 1, repeating conic oklab 0-1, radial oklch longer 18/255
+  (158/5148 piksel > 4), linear corner oklch longer 8/255 (35/5148), conic
+  oklch longer 7/255 (3/5148). Selisih besar hanya di sapuan hue OKLCH yang
+  sangat curam: warna stop dibulatkan ke hex 8-bit, sehingga pergeseran posisi
+  kecil menghasilkan beda beberapa langkah RGB; rata-rata < 1/255.
+- Temuan gray endpoint di oklch/lch: computed style Chrome
+  `oklch(from rgb(128,128,128) l c h)` = `oklch(0.599867 0.0000298394 none)`;
+  hue dianggap powerless untuk C <= ~0.02 (`rgb(144,128,128)` C=0.0196 none,
+  `rgb(148,128,128)` C=0.0246 hue 17.84; `lch` ambang 0.02, konstanta Blink
+  `kAchromaticChromaThresholdLch=0.02`). Untuk abu-abu hampir netral
+  (`rgb(129,128,128)` C=0.0012) model carry-hue cocok dengan Chrome (worst
+  3-5/255). Untuk abu-abu tepat, render gradient Chrome tidak carry: hue awal
+  efektif bergeser mengikuti hue target (oklch gray->biru worst 66/255, lch
+  116/255), jadi layer polar oklch/lch dengan endpoint netral (C <= 1e-4) ke
+  warna kromatik di-skip, bukan ditebak. Abu-abu di hsl/hwb tetap didukung
+  (carry hue, hsl-gray worst 1/255).
+- Hint + hue method non-default (mis. `in hsl longer hue, red, 70%, blue`):
+  piksel Chrome melompat-lompat pelangi di sepanjang baris (255/255) ->
+  layer di-skip.
+- Unit test (`node tools/dom-convert-test.mjs`): 22 fixture baru (`cs-oklab`,
+  `cs-oklch-longer/inc/dec`, `cs-hsl`, `cs-hsl-longer`, `cs-hwb`, `cs-lab`,
+  `cs-lch`, `cs-srgb-linear`, `cs-p3`, `cs-a98`, `cs-prophoto`, `cs-rec2020`,
+  `cs-xyz`, `cs-hint`, `cs-alpha`, `cs-gray`, `cs-lch-gray`,
+  `cs-hsl-longer-hint`, `cs-radial`, `cs-conic`, `#oklab` kini dikonversi):
+  jumlah stop dan warna kunci (mis. oklab red->blue 16 stop, midpoint `#8c53a2`
+  di 0.5; hsl longer 5 stop merah/kuning/hijau/cyan/biru; hint oklab 46 stop
+  dengan `#8c53a2` di 0.25; alpha `#4441db80` di 0.5; xyz identik srgb-linear)
+  serta 3 kasus skip. PASS.
+- E2E extension (`node tools/extension-manifest-e2e.mjs`): fixture
+  `.g-oklab` (16 stop, midpoint (140,83,162)/255) dan `.g-oklch` (34 stop,
+  `#e14eff` di 0.2813, akhir hijau). Payload final: nodeChanges=41,
+  gradient paint=10, textNodes=4, PASS.
+- Bukti Figma Desktop (PBL, Page 1, zoom 100%, DPR layar 1.25, 1 doc px =
+  1.25 px layar): 8 probe rect 120x120 (`space-probe-scene.json` via
+  `wasm-build-scene.mjs`), grid 2 kolom x 4 baris: S1 OKLab linear (16 stop),
+  S2 OKLCH longer linear (34), S3 HSL longer linear (5), S4 Lab linear (15),
+  S5 Display-P3 linear (8), S6 OKLab radial circle closest-side (16), S7 OKLab
+  hint 25% (46), S8 OKLab alpha 0.2->0.8 (15). Koordinat kotak di screenshot:
+  x0 = 686.6 (kiri) / 911.6 (kanan), y0 = 146.5 + 212.5*baris.
+- Pengukuran piksel (`sp-clean.png`, `measure-space.py`, rata-rata 3x3, 174
+  sampel): S1 worst 1.3/255, S2 7.2 (mean 2.22), S3 4.3, S4 4.3, S5 1.0,
+  S6 2.5, S7 1.9, S8 0.9. 172/174 sampel <= 8/255; dua outlier S2 (7.2 dan
+  6.8) di sapuan curam, konsisten dengan pembulatan stop 8-bit. S8 tidak punya
+  fill opaque sehingga gradient alpha ter-composite di atas kanvas hitam
+  Figma; model di atas hitam cocok 0.9/255.
+- Copy-back (`sp-copyback.html`, Ctrl+C tepat setelah paste): 11 nodeChanges
+  (DOCUMENT, 2 CANVAS, 8 ROUNDED_RECTANGLE). Kedelapan node menyimpan stop
+  list persis seperti scene JSON: jumlah stop sama (16/34/5/15/8/16/46/15),
+  `authoredStops` sama banyak, maxPosDiff 0.0000, maxColorDiff 0.000; paint
+  GRADIENT_LINEAR untuk S1-S5/S7/S8 dan GRADIENT_RADIAL untuk S6, transform
+  identitas.
+- Pembersihan: probe dihapus plugin guard-ID sementara "CTF Space Cleanup"
+  (Ctrl+/ -> nama plugin -> Enter; hanya RECTANGLE 120x120 bernama S1..S8
+  dengan fill gradient). Copy-back pasca-bersih (`sp-baseline-after.html`):
+  nodeChanges 3.799, Page 1 direct children 44, 0 node probe tersisa. Figma
+  ditutup, registry dibersihkan: 26 entri, manifest hanya SP-01 (id 1) dan
+  SP-05 (id 24).

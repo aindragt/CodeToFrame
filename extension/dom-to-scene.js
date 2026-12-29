@@ -226,7 +226,7 @@ function gradientAngle(dir, width, height) {
 /** Split a computed gradient prelude on ` at ` into shape/size part and position part. */
 function splitAtPosition(text) {
   const t = text.trim();
-  const m = /\s+at\s+/i.exec(t);
+  const m = /(?:^|\s+)at\s+/i.exec(t);
   if (!m) return { before: t, after: null };
   return { before: t.slice(0, m.index).trim(), after: t.slice(m.index + m[0].length).trim() };
 }
@@ -373,9 +373,10 @@ function parseConicPrelude(text, width, height) {
  * maps a single position token to gradient-space units (0..1 = the full
  * gradient line) or null. Returns stops with CSS fix-up applied (first missing
  * -> 0, last -> 1, non-decreasing across stops and hints, gaps evenly spaced)
- * and every hint already expanded into ordinary stops (see `expandHints`), or
- * null when a stop cannot be read (unsupported colour syntax, hint at either
- * end, two hints in a row) so the caller skips the layer.
+ * and any transition hint kept on the stop before it (`hint`), or null when a
+ * stop cannot be read (unsupported colour syntax, hint at either end, two
+ * hints in a row) so the caller skips the layer. `finishStops` then expands
+ * the hints and the colour interpolation method into plain sRGB stops.
  */
 function parseStops(stopParts, positionOf) {
   const items = [];
@@ -451,7 +452,7 @@ function parseStops(stopParts, positionOf) {
     if ("hint" in it) stops[stops.length - 1].hint = it.hint;
     else stops.push({ color: it.color, position: it.position });
   }
-  return expandHints(stops);
+  return stops;
 }
 
 /**
@@ -465,8 +466,12 @@ function parseStops(stopParts, positionOf) {
  * Chrome draws that same polyline, so the result matches Chrome's rendering.
  * H at or before the left stop becomes a hard switch right after it; H at or
  * past the right stop holds the left colour until the right stop.
+ *
+ * `mix(a, b, weight)` blends the two colours; the default is sRGB, and a
+ * colour-space interpolation method passes `mixInSpace` so the generated
+ * stops carry colours mixed in that space (as Blink does for `in <space>`).
  */
-function expandHints(stops) {
+function expandHints(stops, mix = mixHex) {
   if (!stops.some((s) => s.hint !== undefined)) return stops;
   const out = [];
   for (let i = 0; i < stops.length; i++) {
@@ -497,7 +502,7 @@ function expandHints(stops) {
       for (let y = 0; y < 7; y++) rel.push(h + ((1 - h) * y) / 13);
     }
     for (const p of rel) {
-      out.push({ color: mixHex(a.color, b.color, Math.pow(p, gamma)), position: a.position + p * total });
+      out.push({ color: mix(a.color, b.color, Math.pow(p, gamma)), position: a.position + p * total });
     }
   }
   return out;
@@ -524,6 +529,496 @@ function mixHex(a, b, f) {
   };
   const hex2 = (v) => v.toString(16).padStart(2, "0");
   return `#${hex2(ch(0))}${hex2(ch(1))}${hex2(ch(2))}${alpha >= 0.999 ? "" : hex2(Math.round(alpha * 255))}`;
+}
+
+// ---------------------------------------------------------------------------
+// CSS colour interpolation methods (`in oklab`, `in oklch longer hue`, ...).
+//
+// Figma paints gradient stops with plain sRGB interpolation, so a gradient
+// with a non-sRGB interpolation method is resampled here into closely spaced
+// sRGB stops. Colours are converted with the CSS Color 4 matrices/transfer
+// functions, interpolated with premultiplied alpha (hue not premultiplied),
+// hue methods applied for polar spaces, and clipped per channel back into
+// sRGB (what Chrome's gradient painting does for out-of-gamut stops).
+// ---------------------------------------------------------------------------
+
+const M_SRGB_TO_XYZ = [
+  [0.41239079926595934, 0.357584339383878, 0.1804807884018343],
+  [0.21263900587151027, 0.715168678767756, 0.07219231536073371],
+  [0.01933081871559182, 0.11919477979462598, 0.9505321522496607],
+];
+const M_XYZ_TO_SRGB = [
+  [3.2409699419045226, -1.537383177570094, -0.4986107602930034],
+  [-0.9692436362808796, 1.8759675015077202, 0.04155505740717559],
+  [0.05563007969699366, -0.20397695888897652, 1.0569715142428786],
+];
+const M_D65_TO_D50 = [
+  [1.0479298208405488, 0.022946793341019088, -0.05019222954313557],
+  [0.029627815688159344, 0.990434484573249, -0.01707382502938514],
+  [-0.009243058152591178, 0.015055144896577895, 0.7518742899580008],
+];
+const M_D50_TO_D65 = [
+  [0.9554734527042182, -0.023098536874261423, 0.0632593086610217],
+  [-0.028369706963208136, 1.0099954580058226, 0.021041398966943008],
+  [0.012314001688319899, -0.020507696433477912, 1.3303659366080753],
+];
+const M_XYZ_TO_LMS = [
+  [0.819022437996703, 0.3619062600528904, -0.1288737815209879],
+  [0.0329836539323885, 0.9292868615863434, 0.0361446663506424],
+  [0.0481771893596242, 0.2642395317527308, 0.6335478284694309],
+];
+const M_LMS_TO_OKLAB = [
+  [0.2104542553, 0.793617785, -0.0040720468],
+  [1.9779984951, -2.428592205, 0.4505937099],
+  [0.0259040371, 0.7827717662, -0.808675766],
+];
+const M_OKLAB_TO_LMS = [
+  [1, 0.3963377774, 0.2158037573],
+  [1, -0.1055613458, -0.0638541728],
+  [1, -0.0894841775, -1.291485548],
+];
+const M_LMS_TO_XYZ = [
+  [1.2268798758459243, -0.5578149944602171, 0.2813910456659647],
+  [-0.0405757452148008, 1.112286803280317, -0.0717110580655164],
+  [-0.0763729366746601, -0.4214933324022432, 1.5869240198367816],
+];
+const M_P3_TO_XYZ = [
+  [0.4865709486482162, 0.26566769316909306, 0.1982172852343625],
+  [0.2289745640697488, 0.6917385218365064, 0.079286914093745],
+  [0, 0.04511338185890264, 1.043944368900976],
+];
+const M_XYZ_TO_P3 = [
+  [2.493496911941425, -0.9313836179191239, -0.40271078445071684],
+  [-0.8294889695615747, 1.7626640603183463, 0.023624685841943577],
+  [0.03584583024378447, -0.07617238926804182, 0.9568845240076872],
+];
+const M_A98_TO_XYZ = [
+  [0.5766690429101305, 0.1855582379065463, 0.1882286462349947],
+  [0.29734497525053605, 0.6273635662554661, 0.07529145849399788],
+  [0.02703136138641234, 0.07068885253582723, 0.9913375368376388],
+];
+const M_XYZ_TO_A98 = [
+  [2.0415879038107465, -0.5650069742788596, -0.34473135077832956],
+  [-0.9692436362808795, 1.8759675015077202, 0.04155505740717557],
+  [0.013444280632031142, -0.11836239223101838, 1.0151749943912054],
+];
+const M_PROPHOTO_TO_XYZ_D50 = [
+  [0.7977604896723027, 0.13518583717574031, 0.0313493495815248],
+  [0.2880711282292934, 0.7118432178101014, 0.00008565396060525902],
+  [0, 0, 0.8251046025104601],
+];
+const M_XYZ_D50_TO_PROPHOTO = [
+  [1.3457989731028281, -0.25558010007997534, -0.05110628506753401],
+  [-0.5446224939028347, 1.5082327413132781, 0.02053603239147973],
+  [0, 0, 1.2119675456389454],
+];
+const M_REC2020_TO_XYZ = [
+  [0.6369580483012914, 0.14461690358620832, 0.1688809751641721],
+  [0.2627002120112671, 0.6779980715188708, 0.05930171646986196],
+  [0, 0.028072693049087428, 1.060985057710791],
+];
+const M_XYZ_TO_REC2020 = [
+  [1.716651187971268, -0.355670783776392, -0.25336628137366],
+  [-0.666684351832489, 1.616481236634939, 0.0157685458139111],
+  [0.017639857445311, -0.042770613257809, 0.942103121235474],
+];
+const D50_WHITE = [0.3457 / 0.3585, 1, (1 - 0.3457 - 0.3585) / 0.3585];
+const LAB_EPS = 216 / 24389;
+const LAB_KAPPA = 24389 / 27;
+
+const COLOR_SPACES = [
+  "srgb",
+  "srgb-linear",
+  "display-p3",
+  "a98-rgb",
+  "prophoto-rgb",
+  "rec2020",
+  "lab",
+  "oklab",
+  "xyz",
+  "xyz-d50",
+  "xyz-d65",
+  "hsl",
+  "hwb",
+  "lch",
+  "oklch",
+];
+const POLAR_SPACES = ["hsl", "hwb", "lch", "oklch"];
+const HUE_METHODS = ["shorter", "longer", "increasing", "decreasing"];
+// Chroma at or below which Chrome treats the hue of an sRGB colour converted
+// to LCH/OKLCH as powerless (`none`), so the neighbour's hue is carried.
+const ACHROMATIC_LCH = 0.02;
+const ACHROMATIC_OKLCH = 0.02;
+// Below this OKLCH chroma a grey's round-trip through sRGB loses the carried
+// hue to float noise in Chrome, so gradients against a chromatic colour are
+// skipped instead of guessing.
+const OKLCH_NOISE = 1e-4;
+
+function mat3(m, v) {
+  return [
+    m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+    m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+    m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+  ];
+}
+
+function srgbToLinear(c) {
+  const s = c < 0 ? -1 : 1;
+  const a = Math.abs(c);
+  return a <= 0.04045 ? c / 12.92 : s * Math.pow((a + 0.055) / 1.055, 2.4);
+}
+
+function linearToSrgb(c) {
+  const s = c < 0 ? -1 : 1;
+  const a = Math.abs(c);
+  return a <= 0.0031308 ? c * 12.92 : s * (1.055 * Math.pow(a, 1 / 2.4) - 0.055);
+}
+
+function a98ToLinear(c) {
+  return Math.sign(c) * Math.pow(Math.abs(c), 563 / 256);
+}
+function linearToA98(c) {
+  return Math.sign(c) * Math.pow(Math.abs(c), 256 / 563);
+}
+
+function rec2020ToLinear(c) {
+  const alpha = 1.09929682680944;
+  const beta = 0.018053968510807;
+  const a = Math.abs(c);
+  if (a < beta * 4.5) return c / 4.5;
+  return Math.sign(c) * Math.pow((a + alpha - 1) / alpha, 1 / 0.45);
+}
+function linearToRec2020(c) {
+  const alpha = 1.09929682680944;
+  const beta = 0.018053968510807;
+  const a = Math.abs(c);
+  if (a <= beta) return c * 4.5;
+  return Math.sign(c) * (alpha * Math.pow(a, 0.45) - (alpha - 1));
+}
+
+function prophotoToLinear(c) {
+  const a = Math.abs(c);
+  if (a <= 16 / 512) return c / 16;
+  return Math.sign(c) * Math.pow(a, 1.8);
+}
+function linearToProphoto(c) {
+  const a = Math.abs(c);
+  if (a >= 1 / 512) return Math.sign(c) * Math.pow(a, 1 / 1.8);
+  return c * 16;
+}
+
+function xyzD50ToLab(xyz) {
+  const f = (t) => (t > LAB_EPS ? Math.cbrt(t) : (LAB_KAPPA * t + 16) / 116);
+  const fx = f(xyz[0] / D50_WHITE[0]);
+  const fy = f(xyz[1] / D50_WHITE[1]);
+  const fz = f(xyz[2] / D50_WHITE[2]);
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+}
+function labToXyzD50(lab) {
+  const fy = (lab[0] + 16) / 116;
+  const fx = fy + lab[1] / 500;
+  const fz = fy - lab[2] / 200;
+  const x = fx * fx * fx > LAB_EPS ? fx * fx * fx : (116 * fx - 16) / LAB_KAPPA;
+  const y = lab[0] > LAB_KAPPA * LAB_EPS ? Math.pow((lab[0] + 16) / 116, 3) : lab[0] / LAB_KAPPA;
+  const z = fz * fz * fz > LAB_EPS ? fz * fz * fz : (116 * fz - 16) / LAB_KAPPA;
+  return [x * D50_WHITE[0], y * D50_WHITE[1], z * D50_WHITE[2]];
+}
+
+function xyzD65ToOklab(xyz) {
+  const lms = mat3(M_XYZ_TO_LMS, xyz).map((v) => Math.cbrt(v));
+  return mat3(M_LMS_TO_OKLAB, lms);
+}
+function oklabToXyzD65(lab) {
+  const lms = mat3(M_OKLAB_TO_LMS, lab).map((v) => v * v * v);
+  return mat3(M_LMS_TO_XYZ, lms);
+}
+
+function labToLch(lab, achromatic = 1e-4) {
+  const c = Math.hypot(lab[1], lab[2]);
+  const h = c <= achromatic ? NaN : ((Math.atan2(lab[2], lab[1]) * 180) / Math.PI + 360) % 360;
+  return [lab[0], c, h];
+}
+function lchToLab(lch) {
+  const h = (Number.isNaN(lch[2]) ? 0 : lch[2]) * (Math.PI / 180);
+  return [lch[0], lch[1] * Math.cos(h), lch[1] * Math.sin(h)];
+}
+
+function srgbToHsl(rgb) {
+  const max = Math.max(rgb[0], rgb[1], rgb[2]);
+  const min = Math.min(rgb[0], rgb[1], rgb[2]);
+  const l = (max + min) / 2;
+  const d = max - min;
+  if (d < 1e-9) return [NaN, 0, l];
+  const s = d / (1 - Math.abs(2 * l - 1));
+  let h;
+  if (max === rgb[0]) h = ((rgb[1] - rgb[2]) / d) % 6;
+  else if (max === rgb[1]) h = (rgb[2] - rgb[0]) / d + 2;
+  else h = (rgb[0] - rgb[1]) / d + 4;
+  h *= 60;
+  if (h < 0) h += 360;
+  return [h, s, l];
+}
+function hueToRgb(h) {
+  const a = ((h % 360) + 360) % 360;
+  const k = (n) => (n + a / 30) % 12;
+  const f = (n) => 0.5 - 0.5 * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
+  return [f(0), f(8), f(4)];
+}
+function hslToSrgb(hsl) {
+  const h = Number.isNaN(hsl[0]) ? 0 : hsl[0];
+  const s = Math.max(0, hsl[1]);
+  const l = hsl[2];
+  const a = s * Math.min(l, 1 - l);
+  const f = (n) => l - a * Math.max(-1, Math.min(((n + h / 30) % 12) - 3, 9 - ((n + h / 30) % 12), 1));
+  return [f(0), f(8), f(4)];
+}
+function srgbToHwb(rgb) {
+  const hsl = srgbToHsl(rgb);
+  return [hsl[0], Math.min(rgb[0], rgb[1], rgb[2]), 1 - Math.max(rgb[0], rgb[1], rgb[2])];
+}
+function hwbToSrgb(hwb) {
+  const w = hwb[1];
+  const b = hwb[2];
+  if (w + b >= 1) {
+    const g = w / (w + b);
+    return [g, g, g];
+  }
+  const pure = hueToRgb(Number.isNaN(hwb[0]) ? 0 : hwb[0]);
+  const k = 1 - w - b;
+  return pure.map((v) => v * k + w);
+}
+
+/** Convert `#rrggbb[aa]` to [c0,c1,c2,alpha] in `space` (hue NaN if powerless). */
+function colorToSpace(hex, space) {
+  const rgba = hexRgba(hex);
+  if (!rgba) return null;
+  const rgb = [rgba[0] / 255, rgba[1] / 255, rgba[2] / 255];
+  const alpha = rgba[3];
+  if (space === "srgb") return [rgb[0], rgb[1], rgb[2], alpha];
+  if (space === "hsl") return [...srgbToHsl(rgb), alpha];
+  if (space === "hwb") return [...srgbToHwb(rgb), alpha];
+  const lin = rgb.map(srgbToLinear);
+  if (space === "srgb-linear") return [...lin, alpha];
+  const xyz65 = mat3(M_SRGB_TO_XYZ, lin);
+  if (space === "xyz-d65") return [...xyz65, alpha];
+  if (space === "oklab") return [...xyzD65ToOklab(xyz65), alpha];
+  if (space === "oklch") return [...labToLch(xyzD65ToOklab(xyz65), ACHROMATIC_OKLCH), alpha];
+  const xyz50 = mat3(M_D65_TO_D50, xyz65);
+  if (space === "xyz-d50") return [...xyz50, alpha];
+  if (space === "lab") return [...xyzD50ToLab(xyz50), alpha];
+  if (space === "lch") return [...labToLch(xyzD50ToLab(xyz50), ACHROMATIC_LCH), alpha];
+  if (space === "display-p3") return [...mat3(M_XYZ_TO_P3, xyz65).map(linearToSrgb), alpha];
+  if (space === "a98-rgb") return [...mat3(M_XYZ_TO_A98, xyz65).map(linearToA98), alpha];
+  if (space === "rec2020") return [...mat3(M_XYZ_TO_REC2020, xyz65).map(linearToRec2020), alpha];
+  if (space === "prophoto-rgb") return [...mat3(M_XYZ_D50_TO_PROPHOTO, xyz50).map(linearToProphoto), alpha];
+  return null;
+}
+
+/** Linear sRGB (may be out of gamut) from [c0,c1,c2] in `space`. */
+function spaceToLinearSrgb(c, space) {
+  if (space === "srgb-linear") return [c[0], c[1], c[2]];
+  if (space === "srgb") return c.map(srgbToLinear);
+  if (space === "hsl") return hslToSrgb(c).map(srgbToLinear);
+  if (space === "hwb") return hwbToSrgb(c).map(srgbToLinear);
+  let xyz65;
+  if (space === "display-p3") xyz65 = mat3(M_P3_TO_XYZ, c.map(srgbToLinear));
+  else if (space === "a98-rgb") xyz65 = mat3(M_A98_TO_XYZ, c.map(a98ToLinear));
+  else if (space === "rec2020") xyz65 = mat3(M_REC2020_TO_XYZ, c.map(rec2020ToLinear));
+  else if (space === "prophoto-rgb") {
+    xyz65 = mat3(M_D50_TO_D65, mat3(M_PROPHOTO_TO_XYZ_D50, c.map(prophotoToLinear)));
+  } else if (space === "xyz-d65") xyz65 = c;
+  else if (space === "oklab") xyz65 = oklabToXyzD65(c);
+  else if (space === "oklch") xyz65 = oklabToXyzD65(lchToLab(c));
+  else {
+    let xyz50;
+    if (space === "xyz-d50") xyz50 = c;
+    else if (space === "lab") xyz50 = labToXyzD50(c);
+    else if (space === "lch") xyz50 = labToXyzD50(lchToLab(c));
+    else return [0, 0, 0];
+    xyz65 = mat3(M_D50_TO_D65, xyz50);
+  }
+  return mat3(M_XYZ_TO_SRGB, xyz65);
+}
+
+function inSrgbGamut(lin) {
+  return lin.every((v) => v >= -1e-7 && v <= 1 + 1e-7);
+}
+
+/**
+ * CSS gamut mapping into sRGB (OKLCH chroma reduction, JND 0.02), returning
+ * encoded sRGB components 0..1. Colours already in gamut are only clamped.
+ */
+function gamutMapSrgb(lin) {
+  // Chrome clips out-of-sRGB interpolated colours per channel (observed on
+  // OKLCH/OKLab paths outside the sRGB gamut); it does not chroma-reduce them.
+  return lin.map((v) => linearToSrgb(Math.max(0, Math.min(1, v))));
+}
+
+function hueIndex(space) {
+  return space === "hsl" || space === "hwb" ? 0 : space === "lch" || space === "oklch" ? 2 : -1;
+}
+
+/** Interpolate two hue angles per CSS Color 4 hue interpolation methods. */
+function lerpHue(h1, h2, t, mode) {
+  h1 = ((h1 % 360) + 360) % 360;
+  h2 = ((h2 % 360) + 360) % 360;
+  const d = h2 - h1;
+  if (mode === "shorter") {
+    if (d > 180) h1 += 360;
+    else if (d < -180) h2 += 360;
+  } else if (mode === "longer") {
+    if (d > 0 && d < 180) h1 += 360;
+    else if (d > -180 && d <= 0) h2 += 360;
+  } else if (mode === "increasing") {
+    if (h2 < h1) h2 += 360;
+  } else if (mode === "decreasing") {
+    if (h1 < h2) h1 += 360;
+  }
+  return (((h1 + (h2 - h1) * t) % 360) + 360) % 360;
+}
+
+/** Mix two `#rrggbbaa` colours at weight `t` in `method.space`. */
+function mixInSpace(aHex, bHex, t, method) {
+  const w = Math.max(0, Math.min(1, t));
+  const ca = colorToSpace(aHex, method.space);
+  const cb = colorToSpace(bHex, method.space);
+  if (!ca || !cb) return mixHex(aHex, bHex, w);
+  const alpha = ca[3] + (cb[3] - ca[3]) * w;
+  const hi = hueIndex(method.space);
+  const c = [0, 0, 0];
+  for (let i = 0; i < 3; i++) {
+    if (i === hi) continue;
+    if (alpha < 1e-9) c[i] = 0;
+    else c[i] = (ca[i] * ca[3] * (1 - w) + cb[i] * cb[3] * w) / alpha;
+  }
+  if (hi >= 0) {
+    let ha = ca[hi];
+    let hb = cb[hi];
+    if (Number.isNaN(ha)) ha = hb;
+    if (Number.isNaN(hb)) hb = ha;
+    c[hi] = Number.isNaN(ha) ? 0 : lerpHue(ha, hb, w, method.hue);
+  }
+  if (alpha < 1e-9) return "#00000000";
+  const rgb = gamutMapSrgb(spaceToLinearSrgb(c, method.space));
+  const hex2 = (v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, "0");
+  const a = Math.round(alpha * 255);
+  return `#${hex2(rgb[0])}${hex2(rgb[1])}${hex2(rgb[2])}${a >= 255 ? "" : a.toString(16).padStart(2, "0")}`;
+}
+
+/** Parse the tokens after `in`: `<space>` or `<space> <hue-method> hue`. */
+function parseInterpolationTokens(toks) {
+  const space = toks[0]?.toLowerCase();
+  if (!space || !COLOR_SPACES.includes(space)) return null;
+  let hue = "shorter";
+  if (toks.length === 3) {
+    if (!POLAR_SPACES.includes(space) || toks[2].toLowerCase() !== "hue" ||
+        !HUE_METHODS.includes(toks[1].toLowerCase())) return null;
+    hue = toks[1].toLowerCase();
+  } else if (toks.length !== 1) {
+    return null;
+  }
+  return { space: space === "xyz" ? "xyz-d65" : space, hue };
+}
+
+/**
+ * Pull the CSS colour interpolation method out of a computed gradient prelude:
+ * `to right in oklab` -> `{ rest: "to right", method: {space:"oklab",hue:"shorter"} }`.
+ * Returns `{ rest, method: null }` when there is no `in`, or null for an
+ * unsupported space / hue method so the layer is skipped.
+ */
+function extractInterpolation(text) {
+  const toks = words(text);
+  const idx = toks.findIndex((t) => t.toLowerCase() === "in");
+  if (idx === -1) return { rest: text, method: null };
+  if (toks.slice(idx + 1).some((t) => t.toLowerCase() === "in")) return null;
+  const method = parseInterpolationTokens(toks.slice(idx + 1));
+  if (!method) return null;
+  return { rest: toks.slice(0, idx).join(" "), method };
+}
+
+/**
+ * Turn fixed-up stops (with optional hints) into the plain sRGB stops Figma
+ * paints. Default sRGB keeps the exact Blink hint expansion (`expandHints`);
+ * any other colour space first expands hints the same 9-stop way but with
+ * colours mixed in that space, then samples each segment adaptively until
+ * linear sRGB between neighbouring stops stays within 1/255 of the true CSS
+ * colour. Returns null for combinations Chrome does not render sensibly, so
+ * the caller skips the layer:
+ *   - a hint in a polar space with a non-default hue method (Chrome applies
+ *     the hue method again to the generated stops, giving rainbow artefacts);
+ *   - LCH between an achromatic colour (chroma <= 0.02) and a chromatic one,
+ *     or OKLCH between a neutral (chroma <= 0.0001) and a chromatic colour:
+ *     Chrome's float-noise hue for such greys makes its own pixels
+ *     unreproducible (the hue it renders drifts with the round-trip through
+ *     sRGB). Two achromatic colours have no hue to lose and are kept.
+ */
+function finishStops(stops, method) {
+  if (!stops) return null;
+  if (!method || method.space === "srgb") return expandHints(stops);
+  if (stops.some((s) => s.hint !== undefined)) {
+    if (POLAR_SPACES.includes(method.space) && method.hue !== "shorter") return null;
+    stops = expandHints(stops, (a, b, w) => mixInSpace(a, b, w, method));
+  }
+  if (method.space === "oklch" || method.space === "lch") {
+    const chroma = (hex) => {
+      const c = colorToSpace(hex, method.space);
+      return c ? c[1] : 0;
+    };
+    const isLch = method.space === "lch";
+    for (let i = 0; i + 1 < stops.length; i++) {
+      const ca = chroma(stops[i].color);
+      const cb = chroma(stops[i + 1].color);
+      const bad = isLch
+        ? ca <= ACHROMATIC_LCH !== cb <= ACHROMATIC_LCH
+        : (ca <= OKLCH_NOISE && cb > ACHROMATIC_OKLCH) ||
+          (cb <= OKLCH_NOISE && ca > ACHROMATIC_OKLCH);
+      if (bad) return null;
+    }
+  }
+  const out = [];
+  for (let i = 0; i < stops.length; i++) {
+    const a = stops[i];
+    if (i === 0) out.push({ color: a.color, position: a.position });
+    if (i + 1 >= stops.length) continue;
+    const b = stops[i + 1];
+    const end = { color: b.color, position: b.position };
+    const total = b.position - a.position;
+    if (!(total > 1e-9)) {
+      out.push(end); // hard edge: zero-length segment
+      continue;
+    }
+    const colorAt = (p) =>
+      p <= 0 ? a.color : p >= 1 ? b.color : mixInSpace(a.color, b.color, p, method);
+    const refine = (p0, c0, p1, c1, depth) => {
+      const end = { color: c1, position: a.position + p1 * total };
+      if (depth >= 7) {
+        out.push(end);
+        return;
+      }
+      const pm = (p0 + p1) / 2;
+      const cm = colorAt(pm);
+      const lin = mixHex(c0, c1, 0.5);
+      const x = hexRgba(cm);
+      const y = hexRgba(lin);
+      let diff = 0;
+      if (x && y) {
+        diff = Math.max(
+          Math.abs(x[0] - y[0]),
+          Math.abs(x[1] - y[1]),
+          Math.abs(x[2] - y[2]),
+          Math.abs(x[3] * 255 - y[3] * 255)
+        );
+      }
+      if (depth >= 2 && diff <= 1) {
+        out.push(end);
+        return;
+      }
+      refine(p0, c0, pm, cm, depth + 1);
+      refine(pm, cm, p1, c1, depth + 1);
+    };
+    refine(0, a.color, 1, b.color, 0);
+  }
+  return out;
 }
 
 /**
@@ -640,9 +1135,10 @@ function cropStops(stops) {
  * pixels from the box's top-left corner; `angle`/`from` are CSS degrees
  * (0 = up, clockwise). Colours are `#rrggbb[aa]`; positions are 0..1 of the
  * gradient line (linear/radial) or of a full turn (conic). Transition hints
- * are expanded into plain stops (see `expandHints`). Gradients with colour
- * interpolation methods (`in oklab`), non-finite or degenerate sizes are
- * skipped.
+ * are expanded into plain stops (see `expandHints`) and colour interpolation
+ * methods (`in oklab`, `in oklch longer hue`, ...) are resampled into sRGB
+ * stops (see `finishStops`). Layers whose stops cannot be read, or that
+ * `finishStops` refuses (see there), are skipped rather than approximated.
  */
 function parseGradientLayer(layer, width, height) {
   const m = /^(repeating-)?(linear|radial|conic)-gradient\(/i.exec(layer);
@@ -658,45 +1154,60 @@ function parseGradientLayer(layer, width, height) {
   if (type === "linear") {
     let angle = 180;
     let stopParts = parts;
+    let method = null;
+    const ex = extractInterpolation(parts[0]);
+    if (!ex) return null;
     const first = parts[0].trim().toLowerCase();
-    if (first.startsWith("to ") || first.endsWith("deg")) {
-      const a = gradientAngle(first, w, h);
-      if (a === null) return null;
-      angle = a;
+    if (ex.method !== null || first.startsWith("to ") || first.endsWith("deg")) {
+      method = ex.method;
+      if (ex.rest.trim()) {
+        const a = gradientAngle(ex.rest, w, h);
+        if (a === null) return null;
+        angle = a;
+      }
       stopParts = parts.slice(1);
     }
     const rad = (angle * Math.PI) / 180;
     const lineLen = Math.max(Math.abs(w * Math.sin(rad)) + Math.abs(h * Math.cos(rad)), 1e-3);
-    const raw = parseStops(stopParts, (tok) => {
-      const mm = /^(-?[\d.]+)(px|%)$/.exec(tok.toLowerCase());
-      if (!mm) return null;
-      const n = Number(mm[1]);
-      return mm[2] === "%" ? n / 100 : n / lineLen;
-    });
+    const raw = finishStops(
+      parseStops(stopParts, (tok) => {
+        const mm = /^(-?[\d.]+)(px|%)$/.exec(tok.toLowerCase());
+        if (!mm) return null;
+        const n = Number(mm[1]);
+        return mm[2] === "%" ? n / 100 : n / lineLen;
+      }),
+      method
+    );
     if (!raw) return null;
     const stops = repeating ? repeatStops(raw) : cropStops(raw);
     if (!stops) return null;
     return { kind: "linear", angle: round2(angle), stops };
   }
 
-  const firstTok = words(parts[0])[0];
-  const hasPrelude = !(firstTok && parseColor(firstTok, true));
+  const ex0 = extractInterpolation(parts[0]);
+  if (!ex0) return null;
+  const method = ex0.method;
+  const firstTok = words(ex0.rest)[0];
+  const hasPrelude = method !== null || !(firstTok && parseColor(firstTok, true));
   const stopParts = hasPrelude ? parts.slice(1) : parts;
   if (stopParts.length < 2) return null;
 
   if (type === "radial") {
     const prelude = hasPrelude
-      ? parseRadialPrelude(parts[0], w, h)
+      ? parseRadialPrelude(ex0.rest, w, h)
       : { shape: "ellipse", extent: "farthest-corner", explicit: null, center: [w / 2, h / 2] };
     if (!prelude) return null;
     const [rx, ry] = radialRadii(prelude, w, h);
     if (!(rx > 1e-6) || !(ry > 1e-6)) return null;
-    const raw = parseStops(stopParts, (tok) => {
-      const mm = /^(-?[\d.]+)(px|%)$/.exec(tok.toLowerCase());
-      if (!mm) return null;
-      const n = Number(mm[1]);
-      return mm[2] === "%" ? n / 100 : n / rx;
-    });
+    const raw = finishStops(
+      parseStops(stopParts, (tok) => {
+        const mm = /^(-?[\d.]+)(px|%)$/.exec(tok.toLowerCase());
+        if (!mm) return null;
+        const n = Number(mm[1]);
+        return mm[2] === "%" ? n / 100 : n / rx;
+      }),
+      method
+    );
     if (!raw) return null;
     let stops;
     let outRx = rx;
@@ -737,17 +1248,20 @@ function parseGradientLayer(layer, width, height) {
   }
 
   // conic-gradient(): stop positions are a fraction of one turn.
-  const prelude = hasPrelude ? parseConicPrelude(parts[0], w, h) : { fromDeg: 0, center: [w / 2, h / 2] };
+  const prelude = hasPrelude ? parseConicPrelude(ex0.rest, w, h) : { fromDeg: 0, center: [w / 2, h / 2] };
   if (!prelude) return null;
-  const raw = parseStops(stopParts, (tok) => {
-    const t = tok.toLowerCase();
-    if (t.endsWith("%")) {
-      const n = parseFloat(t);
-      return Number.isFinite(n) ? n / 100 : null;
-    }
-    const deg = parseAngleDeg(t);
-    return deg === null ? null : deg / 360;
-  });
+  const raw = finishStops(
+    parseStops(stopParts, (tok) => {
+      const t = tok.toLowerCase();
+      if (t.endsWith("%")) {
+        const n = parseFloat(t);
+        return Number.isFinite(n) ? n / 100 : null;
+      }
+      const deg = parseAngleDeg(t);
+      return deg === null ? null : deg / 360;
+    }),
+    method
+  );
   if (!raw) return null;
   const stops = repeating ? repeatStops(raw) : cropStops(raw);
   if (!stops) return null;
@@ -799,7 +1313,8 @@ function imageModeFor(size, repeat, width, height) {
  *   { kind: "radial", cx, cy, rx, ry, stops }
  *   { kind: "conic", cx, cy, from, stops }
  *   { kind: "url", url, mode }
- * Unsupported layers (`in oklab` interpolation, image-set(), gradients with
+ * Unsupported layers (image-set(), gradients whose stops use colour syntax
+ * other than rgb()/hex, grey-to-colour gradients in oklch/lch, gradients with
  * degenerate sizes) are skipped rather than approximated.
  */
 function parseBackgroundLayers(style, width, height) {

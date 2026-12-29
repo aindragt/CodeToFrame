@@ -35,7 +35,7 @@ and the Windows clipboard format. Everything runs locally.
 | CSS `conic-gradient(...)` (`from <angle>`, `at <position>`, quadrant/sector stops) | proven in Figma, measured (all four quadrants at `from 0deg` and `from 45deg at 30% 70%` match CSS orientation; stored `GRADIENT_ANGULAR` transform identical; see `STATUS-PASTE.md`) |
 | Repeating gradients (`repeating-linear/radial/conic-gradient`) | proven in Figma, measured (linear stripes, radial rings incl. corners past the ending shape, 12 conic sectors; see `STATUS-PASTE.md`) |
 | Colour hints inside gradients (`red, 25%, blue`, multiple hints, hints outside 0..100%) | proven in Figma, measured (linear/radial/conic: 58/58 samples within 3/255 of the CSS model; stored stops identical; see `STATUS-PASTE.md`) |
-| `in oklab` and other colour interpolation methods | not yet (the converter skips the layer rather than approximates it) |
+| `in <colour-space>` gradient interpolation (16 spaces: `srgb`, `srgb-linear`, `display-p3`, `a98-rgb`, `prophoto-rgb`, `rec2020`, `lab`, `lch`, `oklab`, `oklch`, `xyz`/`xyz-d65`, `xyz-d50`, `hsl`, `hwb`; hue methods `shorter`/`longer`/`increasing`/`decreasing`; with alpha and hints) | proven in Figma, measured (8 probes: 172/174 samples within 8/255, worst 7.2/255 on the steepest OKLCH sweep; stored stop lists identical to the scene JSON; see `STATUS-PASTE.md`) |
 
 "Proven" above means it was pasted into Figma Desktop and the node count was
 measured before and after — and, since a node-count PASS once hid a missing
@@ -194,8 +194,29 @@ what has not. Two rules that came out of getting the measurement wrong first:
   repeating-gradient probe that also carries a hint stores all 73 stops
   correctly, but Figma's own painting of that pattern glitches around x=50%
   (25/29 samples within tolerance; see `STATUS-PASTE.md`).
-  `in <colour-space>` interpolation methods and other layer types
-  (`image-set()`, `element()`) are skipped rather than approximated.
+  Colour interpolation methods (`in oklab`, `in oklch longer hue`, `in hsl
+  increasing hue`, ...) are resampled in the converter into plain sRGB stops
+  using the CSS Color 4 matrices/transfer functions, premultiplied-alpha
+  interpolation (hue angles are not premultiplied), the four hue methods for
+  polar spaces, and per-channel clipping into sRGB (what Chrome's gradient
+  painting does for out-of-gamut colours). Sampling is adaptive (recursive
+  bisection until linear sRGB between neighbouring stops stays within 1/255).
+  A hint inside a non-sRGB gradient uses the same Blink 9-stop expansion with
+  colours mixed in that space. Measured against Chrome pixels: 29 compared
+  gradients x 49 samples worst 3/255, and radial/conic/repeating 2D renders worst 2/255
+  except steep OKLCH hue sweeps at 7-18/255 (stops are 8-bit hex). Measured in
+  Figma Desktop (8 probes: OKLab linear, OKLCH longer, HSL longer, Lab,
+  Display-P3, OKLab radial, OKLab hint, OKLab alpha over the black canvas):
+  172/174 samples within 8/255, worst 7.2/255 on the OKLCH longer sweep, and
+  all stored stop lists match the scene JSON exactly. Limits: gradient stop
+  colours in the page must be `rgb()/rgba()/hex` — computed style keeps
+  literal `oklch(...)`, `color(...)`, `lab(...)` tokens and such layers are
+  skipped; grey-to-colour gradients in `oklch`/`lch` are skipped because
+  Chrome's float-noise hue for exact greys is not reproducible (greys in
+  `hsl`/`hwb` work via hue carry); a hint combined with a non-default hue
+  method is skipped because Chrome re-applies the hue method to the generated
+  stops and paints rainbow artefacts. Other layer types (`image-set()`,
+  `element()`) are skipped rather than approximated.
 - `box-shadow` is emitted as Figma `DROP_SHADOW` / `INNER_SHADOW` effects:
   CSS `blur` maps to Figma `radius`, CSS `spread` to Figma `spread`, colour alpha
   to the effect colour. `border-radius` shadows use the node radius.

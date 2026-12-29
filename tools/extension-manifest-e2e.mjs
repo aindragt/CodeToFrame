@@ -146,6 +146,8 @@ const PAGE = `<!doctype html>
   .g-radial { width: 120px; height: 80px; background-image: radial-gradient(circle 40px at 30px 20px, #ff0000 0%, #0000ff 100%); }
   .g-conic { width: 96px; height: 96px; background-image: conic-gradient(from 45deg at 50% 50%, #ff0000 0deg, #00ff00 120deg, #0000ff 240deg, #ff0000 360deg); }
   .g-rep { width: 120px; height: 40px; background-image: repeating-linear-gradient(90deg, #ff0000 0px, #ff0000 10px, #0000ff 10px, #0000ff 20px); }
+  .g-oklab { width: 120px; height: 40px; background-image: linear-gradient(to right in oklab, #ff0000, #0000ff); }
+  .g-oklch { width: 120px; height: 40px; background-image: linear-gradient(to right in oklch longer hue, #ff0000, #00ff00); }
 </style></head>
 <body>
   <div class="card" id="card" data-name="Fixture Card">
@@ -180,6 +182,8 @@ const PAGE = `<!doctype html>
       <div class="g-conic" data-name="Grad Conic"></div>
       <div class="g-rep" data-name="Grad Repeat"></div>
       <div class="g-hint" data-name="Grad Hint"></div>
+      <div class="g-oklab" data-name="Grad OKLab"></div>
+      <div class="g-oklch" data-name="Grad OKLCH Longer"></div>
     </div>
   </div>
 </body></html>`;
@@ -596,6 +600,36 @@ function assertPayloadFeatures(label, msg, borderComputed) {
     if (!ok || !ends || !close(mid.color.r, 0.5, 2e-3) || !close(mid.color.b, 0.5, 2e-3) ||
         !close(t.m00, 1) || !close(t.m11, 1)) {
       throw new Error(label + ": Grad Hint stops/transform wrong: " + JSON.stringify({ pos, mid, t }));
+    }
+  }
+
+  // Colour interpolation methods (`in oklab`, `in oklch longer hue`) arrive as
+  // resampled sRGB stops: 16 for oklab red->blue with the OKLab midpoint
+  // #8c53a2 at 50%; oklch longer hue red->green sweeps 34 stops through
+  // magenta/blue/cyan with #e14eff at 28.13%.
+  const op = gradPaintOf("Grad OKLab", "GRADIENT_LINEAR");
+  if (!op || op.stops?.length !== 16 || !close(op.transform.m00, 1) || !close(op.transform.m11, 1)) {
+    throw new Error(label + ": Grad OKLab should resample to 16 stops: " + JSON.stringify(op));
+  }
+  {
+    const mid = op.stops.find((s) => close(s.position, 0.5, 1e-4));
+    if (!mid || !close(mid.color.r, 140 / 255, 2e-3) || !close(mid.color.g, 83 / 255, 2e-3) ||
+        !close(mid.color.b, 162 / 255, 2e-3) || !close(op.stops[0].color.r, 1) || !close(op.stops[15].color.b, 1)) {
+      throw new Error(label + ": Grad OKLab midpoint must be #8c53a2: " + JSON.stringify(op.stops));
+    }
+  }
+  const olp = gradPaintOf("Grad OKLCH Longer", "GRADIENT_LINEAR");
+  if (!olp || olp.stops?.length !== 34) {
+    throw new Error(label + ": Grad OKLCH Longer should resample to 34 stops: " + JSON.stringify(olp?.stops?.length));
+  }
+  {
+    const pos = olp.stops.map((s) => s.position);
+    const hot = olp.stops.find((s) => close(s.position, 0.2813, 1e-4));
+    const last = olp.stops[33];
+    if (!pos.every((p, i) => i === 0 || p > pos[i - 1]) ||
+        !hot || !close(hot.color.r, 225 / 255, 4e-3) || !close(hot.color.g, 78 / 255, 4e-3) ||
+        !close(hot.color.b, 1, 4e-3) || !close(last.color.g, 1) || !close(last.color.r, 0)) {
+      throw new Error(label + ": Grad OKLCH Longer stops wrong: " + JSON.stringify(olp.stops));
     }
   }
 
