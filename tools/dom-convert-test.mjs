@@ -6,6 +6,7 @@
 // converter â€” bukan hal yang sudah terbukti di Figma.
 
 import http from "node:http";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -13,7 +14,39 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const HTTP_PORT = 8796;
+const CROSS_PORT = 8797;
 const CDP_PORT = 9342;
+
+const FONT_DIR = path.join(ROOT, "crates/core/assets/fonts");
+const FONT_FILES = {
+  "sans-var.woff2": "SourceSans3-Variable-subset.woff2",
+  "sans-400.woff": "SourceSans3-Regular-subset.woff",
+  "sans-700.ttf": "SourceSans3-Wght700-subset.ttf",
+  "sans-400.ttf": "SourceSans3-Wght400-subset.ttf",
+  "cross-400.woff2": "SourceSans3-Regular-subset.woff2",
+  "cross-700.otf": "SourceSans3-Regular-subset.otf",
+};
+const fontSha = (name) =>
+  crypto.createHash("sha1").update(fs.readFileSync(path.join(FONT_DIR, FONT_FILES[name]))).digest("hex");
+
+// Cross-origin stylesheet (served from CROSS_PORT): CSSOM is closed to the
+// page, so the extension has to fetch the text and parse @font-face itself.
+// The nested @media block and the local() source exercise that parser.
+const CROSS_CSS = `/* cross-origin page fonts */
+@font-face {
+  font-family: "CrossFont";
+  src: local("Cross Local"), url("http://127.0.0.1:${CROSS_PORT}/fonts/cross-400.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+}
+@media screen {
+  @font-face {
+    font-family: "CrossFont";
+    src: url("/fonts/cross-700.otf") format("opentype");
+    font-weight: 700;
+  }
+}
+`;
 
 const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
   body { margin: 0; font: 15px/1.4 sans-serif; }
@@ -21,7 +54,12 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
   .card { width: 300px; background: #fff; padding: 12px; border-radius: 8px; }
   .li { display: list-item; }
   .badge { background: #1e6f50; color: #fff; border-radius: 10px; padding: 2px 8px; }
-</style></head><body>
+  @font-face { font-family: "PageVar"; src: url("/fonts/sans-var.woff2") format("woff2"); font-weight: 200 900; font-style: normal; }
+  @font-face { font-family: "PageStatic"; src: local("Nope"), url("/fonts/sans-400.woff") format("woff"); font-weight: 400; }
+  @font-face { font-family: "PageStatic"; src: url("/fonts/sans-700.ttf") format("truetype"); font-weight: 700; }
+  @font-face { font-family: "PageItalic"; src: url("/fonts/sans-400.ttf") format("truetype"); font-style: italic; font-weight: 400; }
+  .fontrow { margin: 0; font-size: 20px; }
+</style><link rel="stylesheet" href="http://127.0.0.1:${CROSS_PORT}/cross.css"></head><body>
   <div id="root">
     <p id="p1" class="prose">Click <a href="#">here</a> to go and <b>read</b> more.</p>
     <li id="li1">Parent item<ul><li>Child item</li></ul></li>
@@ -95,6 +133,15 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
     <div id="bgstretch" style="width: 120px; height: 60px; background-image: url('/pixel.png'); background-size: 100% 100%; background-repeat: no-repeat;"></div>
     <div id="bgstack" style="width: 120px; height: 60px; background-color: #102030; background-image: linear-gradient(to right, rgba(255,0,0,0.5), rgba(0,0,255,0.5)), url('/pixel.png'); background-size: 100% 100%, contain; background-repeat: no-repeat;"></div>
   </div>
+  <p id="fvar400" class="fontrow" style="font-family: 'PageVar', sans-serif; font-weight: 400;">AVToea.</p>
+  <p id="fvar700" class="fontrow" style="font-family: 'PageVar', sans-serif; font-weight: 700;">AVToea.</p>
+  <p id="fstatic" class="fontrow" style="font-family: PageStatic, sans-serif; font-weight: 700;">AVToea.</p>
+  <p id="ffallback" class="fontrow" style="font-family: 'PageStatic', 'PageVar', sans-serif; font-weight: 400;">AVToea.</p>
+  <p id="fitalic" class="fontrow" style="font-family: PageItalic, sans-serif; font-style: italic;">AVToea.</p>
+  <p id="fitalicfake" class="fontrow" style="font-family: 'PageVar', sans-serif; font-style: italic;">AVToea.</p>
+  <p id="fcross" class="fontrow" style="font-family: 'CrossFont', sans-serif; font-weight: 400;">AVToea.</p>
+  <p id="fcross700" class="fontrow" style="font-family: 'CrossFont', sans-serif; font-weight: 700;">AVToea.</p>
+  <p id="fmissing" class="fontrow" style="font-family: 'NoSuchFont', sans-serif;">AVToea.</p>
 </body></html>`;
 
 // 1x1 white PNG used by the image fixtures.
@@ -103,10 +150,19 @@ const PIXEL_PNG = Buffer.from(
   "base64"
 );
 
+const fontRoute = (name) =>
+  name && FONT_FILES[name] ? fs.readFileSync(path.join(FONT_DIR, FONT_FILES[name])) : null;
+
 const server = http.createServer((req, res) => {
   if (req.url === "/pixel.png") {
     res.writeHead(200, { "content-type": "image/png" });
     res.end(PIXEL_PNG);
+    return;
+  }
+  const font = req.url.startsWith("/fonts/") ? fontRoute(req.url.slice("/fonts/".length)) : null;
+  if (font) {
+    res.writeHead(200, { "content-type": "font/woff2" });
+    res.end(font);
     return;
   }
   if (req.url !== "/") {
@@ -118,6 +174,27 @@ const server = http.createServer((req, res) => {
   res.end(PAGE);
 });
 await new Promise((r) => server.listen(HTTP_PORT, "127.0.0.1", r));
+
+// Second origin: the stylesheet is readable by the page's <link>, but its
+// CSSOM is not, so the extension must fetch and parse the CSS text. Font
+// fetches from the page need CORS, exactly like fonts.gstatic.com.
+const crossServer = http.createServer((req, res) => {
+  const cors = { "access-control-allow-origin": "*" };
+  if (req.url === "/cross.css") {
+    res.writeHead(200, { "content-type": "text/css; charset=utf-8", ...cors });
+    res.end(CROSS_CSS);
+    return;
+  }
+  const font = req.url.startsWith("/fonts/") ? fontRoute(req.url.slice("/fonts/".length)) : null;
+  if (font) {
+    res.writeHead(200, { "content-type": "font/woff2", ...cors });
+    res.end(font);
+    return;
+  }
+  res.writeHead(404, { "content-type": "text/plain", ...cors });
+  res.end("not found");
+});
+await new Promise((r) => crossServer.listen(CROSS_PORT, "127.0.0.1", r));
 
 const chromeCandidates = [
   process.env.CHROME_PATH,
@@ -194,7 +271,24 @@ try {
     const texts = (s) => JSON.stringify(s).match(/"characters":"[^"]*"/g) || [];
     await new Promise((res) => { const i = new Image(); i.onload = res; i.onerror = res; i.src = "/pixel.png"; });
     const imgs = await win.CodeToFrame.captureScene(document.querySelector("#imgs"), {});
+    const cap = async (sel) => {
+      const r = await win.CodeToFrame.captureScene(document.querySelector(sel), {});
+      return { scene: r.scene, stats: r.stats };
+    };
     return {
+      fvar400: await cap("#fvar400"),
+      fvar700: await cap("#fvar700"),
+      fstatic: await cap("#fstatic"),
+      ffallback: await cap("#ffallback"),
+      fitalic: await cap("#fitalic"),
+      fitalicfake: await cap("#fitalicfake"),
+      fcross: await cap("#fcross"),
+      fcross700: await cap("#fcross700"),
+      fmissing: await cap("#fmissing"),
+      fontFaces: (await win.CodeToFrame.collectFontFaces(document)).map((f) => ({
+        family: f.family, style: f.style, weightMin: f.weightMin, weightMax: f.weightMax,
+        urls: f.urls, ranges: f.ranges,
+      })),
       p1: grab("#p1"),
       li1: grab("#li1"),
       mixed: grab("#mixed"),
@@ -537,7 +631,6 @@ try {
   // layers resolve to image layers carrying the hash + intrinsic size, and the
   // bytes travel once in scene.images keyed by that hash.
   assert(results.sha1abc === "a9993e364706816aba3e25717850c26c9cd0d89d", `sha1("abc") = ${results.sha1abc}`);
-  const crypto = await import("node:crypto");
   const pixelHash = crypto.createHash("sha1").update(PIXEL_PNG).digest("hex");
   const imgKids = results.imgs.elements[0].frame.children;
   const byChildName = (name) => (imgKids.map((c) => c.rect || c.frame).find((n) => n && n.name === name));
@@ -567,7 +660,77 @@ try {
   assert(Object.keys(results.imgs.images || {}).length === 1 && results.imgs.images[pixelHash] === PIXEL_PNG.toString("base64"),
     `scene.images must carry the PNG bytes once: ${Object.keys(results.imgs.images || {})}`);
 
-  console.log("PASS dom-convert-test: inline text kept once, nested list kept, badge centered, baseline measured, shadows + linear gradients + background layers + images parsed");
+  // Page fonts: @font-face rules (same-origin CSSOM and a cross-origin sheet)
+  // are matched by family, weight, style and unicode-range; only referenced
+  // files travel, once, in the top-level `fonts` bank, and nodes point at them.
+  const firstText = (cap) => {
+    const walk = (el) => (el.text ? el.text : el.frame ? (el.frame.children || []).map(walk).find(Boolean) : null);
+    return cap.scene.elements.map(walk).find(Boolean);
+  };
+  const refKeys = (cap) => firstText(cap).fontRefs || [];
+  const fams = (cap) => refKeys(cap).map((k) => cap.scene.fonts[k].family);
+  const sha = {
+    var: fontSha("sans-var.woff2"),
+    w400woff: fontSha("sans-400.woff"),
+    w700: fontSha("sans-700.ttf"),
+    w400: fontSha("sans-400.ttf"),
+    cross400: fontSha("cross-400.woff2"),
+    cross700: fontSha("cross-700.otf"),
+  };
+
+  // Inline <style> rules: variable range matches both 400 and 700 with the
+  // same file; the engine instances it per node weight.
+  assert(JSON.stringify(refKeys(results.fvar400)) === JSON.stringify([sha.var]) &&
+    JSON.stringify(fams(results.fvar400)) === JSON.stringify(["PageVar"]),
+    `variable @font-face rule not matched: ${JSON.stringify(results.fvar400.scene)}`);
+  assert(JSON.stringify(refKeys(results.fvar700)) === JSON.stringify([sha.var]) &&
+    firstText(results.fvar700).weight === 700 && firstText(results.fvar700).italic === undefined,
+    `variable 700 should reuse the same file: ${JSON.stringify(firstText(results.fvar700))}`);
+  assert(results.fvar400.stats.fonts === 1 && Object.keys(results.fvar400.scene.fonts).length === 1,
+    `only referenced fonts travel: ${JSON.stringify(results.fvar400.stats)}`);
+
+  // Two static weights: the matching 700 file comes first, the family's 400
+  // file follows as a glyph fallback for characters the 700 face lacks.
+  assert(refKeys(results.fstatic)[0] === sha.w700 &&
+    JSON.stringify(refKeys(results.fstatic)) === JSON.stringify([sha.w700, sha.w400woff]) &&
+    fams(results.fstatic).every((f) => f === "PageStatic") && results.fstatic.stats.fonts === 2,
+    `static 700 rule wrong: ${JSON.stringify(fams(results.fstatic))} ${JSON.stringify(refKeys(results.fstatic))}`);
+
+  // Family stack order: the first declared family wins, later ones follow as
+  // fallbacks (400 rule before 700 for weight 400).
+  const fb = refKeys(results.ffallback);
+  assert(fb[0] === sha.w400woff && fams(results.ffallback)[0] === "PageStatic" && fb.includes(sha.var),
+    `family fallback order wrong: ${JSON.stringify(fb)} ${JSON.stringify(fams(results.ffallback))}`);
+
+  // Italic: a declared italic face is sent with `italic: true`; when the family
+  // has no italic face the run falls back (no upright glyphs labelled Italic).
+  assert(JSON.stringify(refKeys(results.fitalic)) === JSON.stringify([sha.w400]) &&
+    firstText(results.fitalic).italic === true && fams(results.fitalic)[0] === "PageItalic",
+    `italic face wrong: ${JSON.stringify(firstText(results.fitalic))}`);
+  assert(refKeys(results.fitalicfake).length === 0 && firstText(results.fitalicfake).italic === true &&
+    results.fitalicfake.scene.fonts === undefined && results.fitalicfake.stats.fonts === 0,
+    `synthesized italic must fall back: ${JSON.stringify(firstText(results.fitalicfake))}`);
+
+  // Cross-origin stylesheet: fetched as text, parsed, matched (including the
+  // @media-nested 700 rule) and fetched with CORS.
+  assert(JSON.stringify(refKeys(results.fcross)) === JSON.stringify([sha.cross400, sha.cross700]) &&
+    JSON.stringify(fams(results.fcross)) === JSON.stringify(["CrossFont", "CrossFont"]) &&
+    refKeys(results.fcross700)[0] === sha.cross700 && fams(results.fcross700)[0] === "CrossFont",
+    `cross-origin faces wrong: ${JSON.stringify(results.fcross.scene.fonts && Object.values(results.fcross.scene.fonts).map((f) => f.family))} ${JSON.stringify(refKeys(results.fcross))} ${JSON.stringify(refKeys(results.fcross700))}`);
+
+  // Unknown families send nothing and stay on bundled Inter.
+  assert(refKeys(results.fmissing).length === 0 && firstText(results.fmissing).italic === undefined &&
+    results.fmissing.scene.fonts === undefined,
+    `missing family should not attach fonts: ${JSON.stringify(results.fmissing.scene)}`);
+
+  const faceSummary = results.fontFaces.map((f) => `${f.family}/${f.style}/${f.weightMin}-${f.weightMax}/${f.urls.length}`);
+  assert(faceSummary.includes("PageVar/normal/200-900/1") && faceSummary.includes("CrossFont/normal/400-400/1") &&
+    faceSummary.includes("CrossFont/normal/700-700/1") && faceSummary.includes("PageItalic/italic/400-400/1"),
+    `font face inventory wrong: ${faceSummary.join(", ")}`);
+  assert(results.fontFaces.some((f) => f.family === "CrossFont" && f.urls[0].endsWith("/fonts/cross-400.woff2")),
+    `cross-origin relative url must resolve against the stylesheet: ${JSON.stringify(results.fontFaces)}`);
+
+  console.log("PASS dom-convert-test: inline text kept once, nested list kept, badge centered, baseline measured, shadows + linear gradients + background layers + images parsed, page @font-face matched (variable, static weights, italic, fallback, cross-origin)");
   code = 0;
 } catch (e) {
   console.error("FAIL:", e.message);
@@ -575,6 +738,7 @@ try {
   try { ws?.close(); } catch {}
   proc.kill();
   server.close();
+  crossServer.close();
 }
 process.exit(code);
 

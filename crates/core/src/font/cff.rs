@@ -385,7 +385,7 @@ fn parse_fd_select(d: &[u8], at: usize, n_glyphs: usize) -> Option<Vec<u8>> {
 
 /// Approximate a cubic Bezier `p0..p3` with quadratic segments, subdividing
 /// until the single-quadratic error bound is under `tol`.
-fn cubic_to_quads(
+pub(super) fn cubic_to_quads(
     p0: [f32; 2],
     p1: [f32; 2],
     p2: [f32; 2],

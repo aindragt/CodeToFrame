@@ -3,11 +3,15 @@
 //! Supports: `head`, `hhea`, `maxp`, `hmtx`, `cmap` (formats 4 and 12), `name`,
 //! `loca`/`glyf` (TrueType outlines, simple + composite glyphs) or `CFF `
 //! (Type 2 charstrings, converted to quadratic segments), and `GPOS`/`kern`.
-//! Font collections (`.ttc`) are read as their first face. CFF2 (variable)
-//! fonts are rejected with a clear error.
+//! Font collections (`.ttc`) are read as their first face. WOFF 1.0 and WOFF
+//! 2.0 containers are unwrapped to sfnt first. TrueType variable fonts with a
+//! `wght` axis can be instanced at a requested weight (skrifa, unhinted).
+//! CFF2 (variable) fonts are rejected with a clear error.
 
 pub mod blob;
 pub mod cff;
+pub mod variable;
+pub mod webfont;
 
 use super::Error;
 
@@ -77,6 +81,13 @@ pub struct TrueType {
     /// Each lookup holds its PairPos subtables in order; the first matching
     /// subtable of a lookup is applied, and every lookup contributes.
     gpos_kern: Vec<Vec<GposPairSub>>,
+    /// Set when the font has a `wght` axis and was asked for a non-default
+    /// weight; outlines and advances then come from this instance instead of
+    /// the static tables above.
+    variable: Option<variable::Variable>,
+    /// Absolute offset of GDEF's `ItemVariationStore` (GDEF v1.3+), used to
+    /// add variation deltas to GPOS kerning values of variable instances.
+    var_store: Option<usize>,
 }
 
 /// A PairPos subtable of `GPOS` (lookup type 2, directly or through a type 9
@@ -175,7 +186,24 @@ fn parse_gpos_kern(data: &[u8], gpos: usize) -> Vec<Vec<GposPairSub>> {
 }
 
 impl TrueType {
+    /// Parse a font at its default instance.
     pub fn parse(data: Vec<u8>) -> Result<TrueType, Error> {
+        Self::parse_weighted(data, None)
+    }
+
+    /// Parse a font, moving a variable font's `wght` axis to `weight` when
+    /// given. Static fonts (and requests equal to the axis default) ignore
+    /// `weight` and keep the static tables.
+    pub fn parse_weighted(data: Vec<u8>, weight: Option<f32>) -> Result<TrueType, Error> {
+        let mut font = Self::parse_static(data)?;
+        if let Some(w) = weight {
+            font.variable = variable::instantiate(&font.data, w)?;
+        }
+        Ok(font)
+    }
+
+    fn parse_static(mut data: Vec<u8>) -> Result<TrueType, Error> {
+        data = webfont::unwrap(data)?;
         let tag = u32_at(&data, 0)?;
         let is_sfnt = tag == 0x0001_0000
             || &data[0..4] == b"true"
@@ -307,6 +335,20 @@ impl TrueType {
             None => Vec::new(),
         };
 
+        // GDEF v1.3 carries the ItemVariationStore whose deltas move GPOS
+        // kerning values in variable fonts: header fields up to the 32-bit
+        // itemVarStoreOffset are 2+2+2+2+2+2+2 = 14 bytes.
+        let var_store = find("GDEF").and_then(|t| -> Option<usize> {
+            if u16_at(&data, t.offset).ok()? != 1 || u16_at(&data, t.offset + 2).ok()? < 3 {
+                return None;
+            }
+            let off = u32_at(&data, t.offset + 14).ok()? as usize;
+            if off == 0 {
+                return None;
+            }
+            t.offset.checked_add(off)
+        });
+
         Ok(TrueType {
             data,
             tables,
@@ -321,6 +363,8 @@ impl TrueType {
             cmap_format,
             cff,
             gpos_kern,
+            variable: None,
+            var_store,
         })
     }
 
@@ -342,6 +386,9 @@ impl TrueType {
     }
 
     pub fn advance_width(&self, gid: u16) -> f32 {
+        if let Some(v) = &self.variable {
+            return v.advance_width(gid);
+        }
         let hmtx = match self.table("hmtx") {
             Some(t) => t,
             None => return 0.0,
@@ -522,7 +569,7 @@ impl TrueType {
                 let rec = ps + 2 + mid * rec_size;
                 let glyph = u16_at(d, rec).ok()?;
                 if glyph == right {
-                    return x_advance_at(d, rec + 2, vf1);
+                    return self.x_advance_value(rec + 2, vf1, ps);
                 }
                 if glyph < right {
                     lo = mid + 1;
@@ -544,8 +591,47 @@ impl TrueType {
             let rec = at
                 .checked_add(16)?
                 .checked_add((k1 * c2 + k2) * (size1 + size2))?;
-            x_advance_at(d, rec, vf1)
+            self.x_advance_value(rec, vf1, at)
         }
+    }
+
+    /// XAdvance of one ValueRecord plus its variation delta when the font is
+    /// instanced and the record carries an `XAdvDevice` offset. `base` is the
+    /// table device offsets are relative to: the PairSet for PairPos format 1,
+    /// the PairPos subtable for format 2.
+    fn x_advance_value(&self, rec: usize, value_format: u16, base: usize) -> Option<i16> {
+        let value = x_advance_at(&self.data, rec, value_format)? as i32;
+        let delta = self.x_advance_delta(rec, value_format, base).unwrap_or(0);
+        Some((value + delta).clamp(i16::MIN as i32, i16::MAX as i32) as i16)
+    }
+
+    fn x_advance_delta(&self, rec: usize, value_format: u16, base: usize) -> Option<i32> {
+        let variable = self.variable.as_ref()?;
+        let store = self.var_store?;
+        if value_format & 0x0040 == 0 {
+            return None;
+        }
+        // Fields before XAdvDevice: XPlacement, YPlacement, XAdvance,
+        // YAdvance, XPlaDevice, YPlaDevice.
+        let mut before = 0usize;
+        for bit in [0x0001u16, 0x0002, 0x0004, 0x0008, 0x0010, 0x0020] {
+            if value_format & bit != 0 {
+                before += 1;
+            }
+        }
+        let dev_rel = u16_at(&self.data, rec + before * 2).ok()? as usize;
+        if dev_rel == 0 {
+            return None;
+        }
+        let dev = base.checked_add(dev_rel)?;
+        let outer = u16_at(&self.data, dev).ok()?;
+        let inner = u16_at(&self.data, dev + 2).ok()?;
+        // Only a VariationIndex table moves scalable outlines; pixel-size
+        // Device tables apply when hinting at specific ppem values.
+        if u16_at(&self.data, dev + 4).ok()? != 0x8000 {
+            return None;
+        }
+        variable::item_delta(&self.data, store, outer, inner, variable.normalized_coords())
     }
 
     pub fn glyph_for_char(&self, ch: char) -> Option<u16> {
@@ -655,6 +741,9 @@ impl TrueType {
     fn glyph_contours_depth(&self, gid: u16, depth: u32) -> Result<Vec<Contour>, Error> {
         if depth > 8 {
             return Err(Error("composite glyph nesting too deep".into()));
+        }
+        if let Some(v) = &self.variable {
+            return v.contours(gid);
         }
         if let Some(cff) = &self.cff {
             return cff.contours(&self.data, gid);
@@ -1220,5 +1309,109 @@ mod tests {
             Err(e) => e.to_string(),
         };
         assert!(err.contains("CFF2"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn woff_and_woff2_unwrap_to_the_same_font() {
+        // Same Source Sans 3 subset saved as OTF, WOFF 1.0 and WOFF 2.0 by
+        // fontTools (the WOFF2 is CFF-flavored, so the decoder must preserve
+        // OTTO + CFF, not assume glyf outlines).
+        let otf = TrueType::parse(
+            include_bytes!("../../assets/fonts/SourceSans3-Regular-subset.otf").to_vec(),
+        )
+        .unwrap();
+        for (label, bytes) in [
+            ("woff", &include_bytes!("../../assets/fonts/SourceSans3-Regular-subset.woff")[..]),
+            ("woff2", &include_bytes!("../../assets/fonts/SourceSans3-Regular-subset.woff2")[..]),
+        ] {
+            let font = TrueType::parse(bytes.to_vec()).unwrap_or_else(|e| panic!("{label}: {e}"));
+            assert_eq!(font.family_name().as_deref(), Some("Source Sans 3"), "{label}");
+            assert_eq!(font.subfamily_name().as_deref(), Some("Regular"), "{label}");
+            assert_eq!(font.units_per_em, 1000, "{label}");
+            assert_eq!(font.num_glyphs, 6, "{label}");
+            for ch in ['A', 'T', 'V', 'o', '\u{e9}'] {
+                let a = otf.glyph_for_char(ch).unwrap();
+                let b = font.glyph_for_char(ch).unwrap_or_else(|| panic!("{label}: no {ch}"));
+                assert_eq!(font.advance_width(b), otf.advance_width(a), "{label} advance {ch}");
+                assert_eq!(
+                    font.glyph_contours(b).unwrap(),
+                    otf.glyph_contours(a).unwrap(),
+                    "{label} outlines of {ch}"
+                );
+            }
+            let pair = |f: &TrueType, x: char, y: char| {
+                f.kern(f.glyph_for_char(x).unwrap(), f.glyph_for_char(y).unwrap())
+            };
+            assert_eq!(pair(&font, 'A', 'V'), Some(-14), "{label} kern A/V");
+            assert_eq!(pair(&font, 'T', 'o'), Some(-66), "{label} kern T/o");
+        }
+
+        // A damaged container fails with a readable error, never a panic.
+        for (label, bytes) in [
+            ("woff", &include_bytes!("../../assets/fonts/SourceSans3-Regular-subset.woff")[..40]),
+            ("woff2", &include_bytes!("../../assets/fonts/SourceSans3-Regular-subset.woff2")[..40]),
+        ] {
+            let err = match TrueType::parse(bytes.to_vec()) {
+                Ok(_) => panic!("{label}: truncated container must fail"),
+                Err(e) => e.to_string(),
+            };
+            assert!(err.contains("WOFF"), "{label}: unexpected error: {err}");
+        }
+    }
+
+    #[test]
+    fn variable_font_instances_match_static_weight_files() {
+        // Source Sans 3 (OFL) cut down to 9 glyphs by fontTools from Google
+        // Fonts' files: one variable WOFF2 (wght 200..900, default 200
+        // "ExtraLight") and the static 400 and 700 instances Google serves.
+        // Instancing the variable file at 400 and 700 must reproduce the
+        // static files: outlines, advances and variable GPOS kerning.
+        let variable = include_bytes!("../../assets/fonts/SourceSans3-Variable-subset.woff2");
+        let default = TrueType::parse(variable.to_vec()).unwrap();
+        let regular = TrueType::parse_weighted(variable.to_vec(), Some(400.0)).unwrap();
+        let bold = TrueType::parse_weighted(variable.to_vec(), Some(700.0)).unwrap();
+        let chars = [' ', 'A', 'T', 'V', 'a', 'e', 'o', '.'];
+        for (w, bytes) in [
+            (400.0f32, &include_bytes!("../../assets/fonts/SourceSans3-Wght400-subset.ttf")[..]),
+            (700.0f32, &include_bytes!("../../assets/fonts/SourceSans3-Wght700-subset.ttf")[..]),
+        ] {
+            let v = TrueType::parse_weighted(variable.to_vec(), Some(w)).unwrap();
+            let s = TrueType::parse(bytes.to_vec()).unwrap();
+            for ch in chars {
+                let gv = v.glyph_for_char(ch).unwrap();
+                let gs = s.glyph_for_char(ch).unwrap();
+                assert_eq!(v.advance_width(gv), s.advance_width(gs), "w{w} advance {ch}");
+                assert_eq!(
+                    v.glyph_contours(gv).unwrap(),
+                    s.glyph_contours(gs).unwrap(),
+                    "w{w} contours {ch}"
+                );
+            }
+            let mut pairs = 0;
+            for gx in 0..v.num_glyphs {
+                for gy in 0..v.num_glyphs {
+                    assert_eq!(v.kern(gx, gy), s.kern(gx, gy), "w{w} kern {gx}/{gy}");
+                    pairs += 1;
+                }
+            }
+            assert_eq!(pairs, 81);
+        }
+
+        // The axis really moves: 400 is not the 200 default and 700 is not 400.
+        let a = |f: &TrueType| f.glyph_for_char('A').unwrap();
+        assert_ne!(
+            default.glyph_contours(a(&default)).unwrap(),
+            regular.glyph_contours(a(&regular)).unwrap()
+        );
+        assert_ne!(
+            regular.glyph_contours(a(&regular)).unwrap(),
+            bold.glyph_contours(a(&bold)).unwrap()
+        );
+        // Variable kerning follows the weight (base GPOS values differ).
+        let av = |f: &TrueType| f.kern(a(f), f.glyph_for_char('V').unwrap());
+        assert_ne!(av(&regular), av(&bold));
+        // Unknown weight requests clamp to the axis range instead of failing.
+        assert!(TrueType::parse_weighted(variable.to_vec(), Some(50.0)).is_ok());
+        assert!(TrueType::parse_weighted(variable.to_vec(), Some(2000.0)).is_ok());
     }
 }

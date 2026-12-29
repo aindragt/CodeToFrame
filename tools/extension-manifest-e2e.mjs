@@ -148,11 +148,14 @@ const PAGE = `<!doctype html>
   .g-rep { width: 120px; height: 40px; background-image: repeating-linear-gradient(90deg, #ff0000 0px, #ff0000 10px, #0000ff 10px, #0000ff 20px); }
   .g-oklab { width: 120px; height: 40px; background-image: linear-gradient(to right in oklab, #ff0000, #0000ff); }
   .g-oklch { width: 120px; height: 40px; background-image: linear-gradient(to right in oklch longer hue, #ff0000, #00ff00); }
+  @font-face { font-family: "Fixture Sans"; src: url("/fonts/fixture-sans.woff2") format("woff2"); font-weight: 200 900; font-style: normal; }
+  .webfont { font-family: "Fixture Sans", sans-serif; font-weight: 700; font-size: 22px; line-height: 1.4; margin: 14px 0 0; color: #14161a; }
 </style></head>
 <body>
   <div class="card" id="card" data-name="Fixture Card">
     <h1 class="title">Release Fixture</h1>
     <p class="body">Plain start with <b>bold words</b> and <a href="/other">link words</a> kept together.</p>
+    <p class="webfont">AVToea.</p>
     <span class="badge">Beta</span>
     <div class="alpha"></div>
     <div class="opac"></div>
@@ -203,6 +206,12 @@ const server = http.createServer((req, res) => {
   if (url === "/badge.svg") {
     res.writeHead(200, { "content-type": "image/svg+xml" });
     res.end(BADGE_SVG);
+    return;
+  }
+  if (url === "/fonts/fixture-sans.woff2") {
+    // Source Sans 3 variable subset (OFL), the same file the engine tests use.
+    res.writeHead(200, { "content-type": "font/woff2" });
+    res.end(fs.readFileSync(path.resolve("crates/core/assets/fonts/SourceSans3-Variable-subset.woff2")));
     return;
   }
   res.writeHead(404);
@@ -413,6 +422,30 @@ function assertPayloadFeatures(label, msg, borderComputed) {
   if (!allText.includes("bold words") || !allText.includes("link words")) {
     throw new Error(label + ": inline text missing from payload: " + allText);
   }
+
+  // Page web font: the @font-face file fetched by the content script must be
+  // carried into the payload and used for the "AVToea." line, instanced at
+  // weight 700 (the CSS rule is variable 200..900), and labelled as the page's
+  // family rather than Inter. The 7 glyph outlines prove real outlines exist.
+  const webNode = nc.find((n) => n.type === "TEXT" && n.textData?.characters === "AVToea.");
+  if (!webNode) throw new Error(label + ": web-font text node missing from payload");
+  const webMeta = (webNode.derivedTextData?.fontMetaData || [])[0];
+  if (webNode.fontName?.family !== "Fixture Sans" || webNode.fontName?.style !== "Bold" || webMeta?.fontWeight !== 700) {
+    throw new Error(label + ": page font not applied/labelled: " + JSON.stringify({ name: webNode.fontName, meta: webMeta && { key: webMeta.key, weight: webMeta.fontWeight } }));
+  }
+  const webGlyphs = webNode.derivedTextData?.glyphs || [];
+  if (webGlyphs.length !== 7) {
+    throw new Error(label + ": page font glyphs missing: " + webGlyphs.length);
+  }
+  const pageGlyphAdvance = webGlyphs[0].advance;
+  // `advance` is in em. Source Sans 3 'A' advances 0.573em at weight 700
+  // (0.543em at 400, Inter Bold 0.747em). Matching it proves the variable file
+  // was instanced at the CSS weight instead of using its 200 default or
+  // falling back to Inter.
+  if (Math.abs(pageGlyphAdvance - 0.573) > 0.01) {
+    throw new Error(label + ": page font advance is not Source Sans 3 Bold: " + pageGlyphAdvance);
+  }
+  console.log(`[${label}] page font: ${webNode.fontName.family} ${webNode.fontName.style}, glyphs=${webGlyphs.length}, A advance=${pageGlyphAdvance.toFixed(3)}em`);
   if (strokeCount === 0) {
     throw new Error(label + ": no node with strokePaints in payload (border lost)");
   }
@@ -876,7 +909,7 @@ async function main() {
     return text || null;
   }, "capture toast on page", 40, 250);
   console.log("toast (shortcut):", toast);
-  if (!/elemen siap/.test(toast)) {
+  if (!/elemen.*siap/.test(toast) || !/font halaman/.test(toast)) {
     throw new Error("shortcut capture failed: " + toast);
   }
 

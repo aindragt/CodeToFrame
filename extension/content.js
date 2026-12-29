@@ -131,6 +131,7 @@
       skipped: stats.skipped,
       images: stats.images,
       imagesSkipped: stats.imagesSkipped,
+      fonts: stats.fonts,
       truncated: stats.truncated,
     };
   }
@@ -160,7 +161,8 @@
   function report(result) {
     const skipped =
       result.imagesSkipped > 0 ? ` (${result.imagesSkipped} gambar dilewati)` : "";
-    toast(`CodeToFrame: ${result.elements} elemen siap${skipped} — tekan Ctrl+V di Figma`);
+    const fonts = result.fonts > 0 ? `, ${result.fonts} font halaman` : "";
+    toast(`CodeToFrame: ${result.elements} elemen${fonts} siap${skipped} - tekan Ctrl+V di Figma`);
   }
 
   function reportError(e) {

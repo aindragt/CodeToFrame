@@ -1570,6 +1570,478 @@ async function loadImages(urls) {
   return { byUrl, data };
 }
 
+// ---------------------------------------------------------------------------
+// Page fonts
+//
+// A page's text is drawn with whatever `@font-face` rules its stylesheets
+// declare. The engine can read WOFF2/WOFF/TTF/OTF (static or variable), so the
+// extension sends the files the text actually asks for: match the computed
+// font-family stack, weight and style against the document's `@font-face`
+// rules, fetch the winning files (same-origin or CORS-enabled, as gstatic is),
+// and hand them to the scene once in a top-level `fonts` bank. Each text node
+// carries `fontRefs` in family preference order; the engine picks the first
+// file whose cmap covers the characters and falls back to bundled Inter.
+// ---------------------------------------------------------------------------
+
+const MAX_FONT_BYTES = 2_500_000;
+const MAX_TOTAL_FONT_BYTES = 8_000_000;
+const MAX_FONT_COUNT = 40;
+const MAX_FONT_CANDIDATES = 4;
+
+// Cross-origin stylesheets cannot be read through CSSOM; their text is fetched
+// once and parsed here. Cached for the lifetime of the content script.
+const cssTextCache = new Map();
+// URL -> { key, data, size } | null (null = tried and unusable).
+const fontUrlCache = new Map();
+
+function stripCssQuotes(s) {
+  const t = String(s || "").trim();
+  if (t.length >= 2 && (t[0] === '"' || t[0] === "'") && t[t.length - 1] === t[0]) {
+    return t.slice(1, -1).trim();
+  }
+  return t;
+}
+
+/** `font-weight` descriptor -> [min, max], or null when unusable. */
+function parseFontWeightRange(raw) {
+  const t = String(raw || "").trim().toLowerCase();
+  if (!t) return [400, 400];
+  if (t === "normal") return [400, 400];
+  if (t === "bold") return [700, 700];
+  const parts = t.split(/\s+/).map(Number);
+  if (parts.length === 0 || parts.some((n) => !Number.isFinite(n))) return null;
+  if (parts.length === 1) return [parts[0], parts[0]];
+  if (parts.length === 2) {
+    return [Math.min(parts[0], parts[1]), Math.max(parts[0], parts[1])];
+  }
+  return null;
+}
+
+/** `unicode-range` descriptor -> [[lo, hi], ...], or null when absent. */
+function parseUnicodeRanges(raw) {
+  const t = String(raw || "").trim();
+  if (!t) return null;
+  const ranges = [];
+  for (const part of t.split(",")) {
+    const m = /^u\+([0-9a-f?]{1,6})(?:-([0-9a-f]{1,6}))?$/i.exec(part.trim());
+    if (!m) continue;
+    if (m[1].includes("?")) {
+      ranges.push([
+        parseInt(m[1].replace(/\?/g, "0"), 16),
+        parseInt(m[1].replace(/\?/g, "f"), 16),
+      ]);
+    } else {
+      const lo = parseInt(m[1], 16);
+      const hi = m[2] ? parseInt(m[2], 16) : lo;
+      ranges.push([Math.min(lo, hi), Math.max(lo, hi)]);
+    }
+  }
+  return ranges.length > 0 ? ranges : null;
+}
+
+/**
+ * URLs of one `src` descriptor, best format first (woff2, woff, then raw
+ * sfnt). `local()` and legacy EOT/SVG sources are skipped: the engine cannot
+ * read them, and a browser that would use them here falls back to Inter.
+ */
+function parseFontSrcUrls(src, baseUrl) {
+  const out = [];
+  for (const item of splitTopLevel(String(src || ""), ",")) {
+    const s = item.trim();
+    if (!s) continue;
+    const m = /^url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^)]*))\s*\)/i.exec(s);
+    if (!m) continue;
+    let raw = (m[1] ?? m[2] ?? m[3] ?? "").trim().replace(/\\(.)/g, "$1");
+    if (!raw) continue;
+    const rest = s.slice(m[0].length).toLowerCase();
+    if (/format\(\s*["']?(embedded-opentype|svg)["']?\s*\)/.test(rest)) continue;
+    let url;
+    try {
+      url = new URL(raw, baseUrl).href;
+    } catch {
+      continue;
+    }
+    if (!/^(https?:|data:)/i.test(url)) continue;
+    let rank = 2;
+    if (/woff2/.test(rest) || /\.woff2(\?|#|$)/i.test(url) || /^data:font\/woff2/i.test(url)) {
+      rank = 0;
+    } else if (/woff/.test(rest) || /\.woff(\?|#|$)/i.test(url) || /^data:(font|application)\/woff\b/i.test(url)) {
+      rank = 1;
+    }
+    out.push({ url, rank, order: out.length });
+  }
+  out.sort((a, b) => a.rank - b.rank || a.order - b.order);
+  return out.map((x) => x.url);
+}
+
+function makeFontFace(decl, baseUrl, order) {
+  const family = stripCssQuotes(decl.family);
+  if (!family) return null;
+  const weight = parseFontWeightRange(decl.weight);
+  if (!weight) return null;
+  let style = String(decl.style || "normal").trim().toLowerCase().split(/\s+/)[0];
+  if (style !== "italic" && style !== "oblique") style = "normal";
+  const urls = parseFontSrcUrls(decl.src, baseUrl);
+  if (urls.length === 0) return null;
+  return {
+    family,
+    weightMin: weight[0],
+    weightMax: weight[1],
+    style,
+    ranges: parseUnicodeRanges(decl.unicodeRange),
+    urls,
+    order,
+  };
+}
+
+/** Split declarations on `;` outside strings and parentheses. */
+function splitCssDecls(body) {
+  const out = [];
+  let cur = "";
+  let quote = "";
+  let depth = 0;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (quote) {
+      cur += ch;
+      if (ch === "\\" && i + 1 < body.length) {
+        cur += body[++i];
+      } else if (ch === quote) {
+        quote = "";
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    if (ch === ";" && depth === 0) {
+      out.push(cur);
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur);
+  return out;
+}
+
+/** `@font-face` blocks in CSS text (a cross-origin sheet fetched with CORS). */
+function cssTextFontFaces(css, baseUrl, startOrder = 0) {
+  const text = String(css || "").replace(/\/\*[\s\S]*?\*\//g, "");
+  const out = [];
+  const re = /@font-face\b/gi;
+  let m;
+  while ((m = re.exec(text))) {
+    let i = m.index + m[0].length;
+    while (i < text.length && /\s/.test(text[i])) i++;
+    if (text[i] !== "{") continue;
+    let depth = 0;
+    let quote = "";
+    let j = i;
+    for (; j < text.length; j++) {
+      const ch = text[j];
+      if (quote) {
+        if (ch === "\\") {
+          j++;
+        } else if (ch === quote) {
+          quote = "";
+        }
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        continue;
+      }
+      if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth === 0) break;
+      }
+    }
+    if (depth !== 0) break;
+    const decl = {};
+    for (const part of splitCssDecls(text.slice(i + 1, j))) {
+      const k = part.indexOf(":");
+      if (k < 0) continue;
+      const name = part.slice(0, k).trim().toLowerCase();
+      const value = part.slice(k + 1).trim();
+      if (name === "font-family") decl.family = value;
+      else if (name === "font-weight") decl.weight = value;
+      else if (name === "font-style") decl.style = value;
+      else if (name === "src") decl.src = value;
+      else if (name === "unicode-range") decl.unicodeRange = value;
+    }
+    const face = makeFontFace(decl, baseUrl, startOrder + out.length);
+    if (face) out.push(face);
+    re.lastIndex = j;
+  }
+  return out;
+}
+
+async function facesFromRules(rules, baseUrl, out, ctx, depth) {
+  if (!rules || depth > 8) return;
+  for (const rule of rules) {
+    const ctor = rule && rule.constructor ? rule.constructor.name : "";
+    if (rule.type === 5 || ctor === "CSSFontFaceRule") {
+      const s = rule.style;
+      const face = makeFontFace(
+        {
+          family: s.getPropertyValue("font-family"),
+          weight: s.getPropertyValue("font-weight"),
+          style: s.getPropertyValue("font-style"),
+          src: s.getPropertyValue("src"),
+          unicodeRange: s.getPropertyValue("unicode-range"),
+        },
+        baseUrl,
+        out.length
+      );
+      if (face) out.push(face);
+    } else if (rule.styleSheet) {
+      // @import of a readable or cross-origin sheet.
+      await facesFromSheet(rule.styleSheet, out, ctx, depth + 1);
+    } else if (rule.cssRules) {
+      // @media / @supports / @layer / @container groups.
+      if (rule.type === 4 && rule.conditionText && ctx.win) {
+        try {
+          if (!ctx.win.matchMedia(rule.conditionText).matches) continue;
+        } catch {}
+      }
+      await facesFromRules(rule.cssRules, baseUrl, out, ctx, depth + 1);
+    }
+  }
+}
+
+async function facesFromSheet(sheet, out, ctx, depth) {
+  if (!sheet || sheet.disabled || depth > 8) return;
+  try {
+    const media = sheet.media && sheet.media.media ? String(sheet.media.media).trim() : "";
+    if (media && media !== "all" && ctx.win && !ctx.win.matchMedia(media).matches) return;
+  } catch {}
+  const base = sheet.href || ctx.doc.baseURI;
+  let rules = null;
+  try {
+    rules = sheet.cssRules;
+  } catch {
+    // Cross-origin stylesheet: CSSOM is closed, fetch the text instead.
+  }
+  if (rules) {
+    await facesFromRules(rules, base, out, ctx, 0);
+    return;
+  }
+  if (!sheet.href) return;
+  try {
+    let css = cssTextCache.get(sheet.href);
+    if (css === undefined) {
+      const res = await fetch(sheet.href, { credentials: "omit" });
+      css = res.ok ? await res.text() : null;
+      cssTextCache.set(sheet.href, css);
+    }
+    if (css) out.push(...cssTextFontFaces(css, sheet.href, out.length));
+  } catch {}
+}
+
+/** All usable `@font-face` rules of the document, in declaration order. */
+async function collectFontFaces(doc) {
+  const ctx = { doc, win: doc.defaultView };
+  const out = [];
+  for (const sheet of Array.from(doc.styleSheets || [])) {
+    await facesFromSheet(sheet, out, ctx, 0);
+  }
+  const seen = new Set();
+  return out.filter((f) => {
+    const key = [
+      f.family.toLowerCase(),
+      f.weightMin,
+      f.weightMax,
+      f.style,
+      JSON.stringify(f.ranges),
+      f.urls.join("|"),
+    ].join(";");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function cssFamilyList(cssFamily) {
+  return splitTopLevel(String(cssFamily || ""), ",")
+    .map((f) => stripCssQuotes(f))
+    .filter(Boolean);
+}
+
+function isItalicStyle(style) {
+  const s = String(style || "").toLowerCase();
+  return s.startsWith("italic") || s.startsWith("oblique");
+}
+
+function computedWeight(style) {
+  const w = parseFloat(style.fontWeight);
+  return Number.isFinite(w) ? w : 400;
+}
+
+/**
+ * Candidate faces for one text run, in CSS family order. Within a family,
+ * rules that cover every non-space character come first, then the nearest
+ * weight range, then declaration order. Italic text only matches italic
+ * faces: browsers synthesise a slant when none exists, our engine does not,
+ * so those runs fall back to Inter rather than rendering upright glyphs.
+ */
+function matchFaces(faces, cssFamily, weight, italic, characters) {
+  const cps = Array.from(
+    new Set(
+      Array.from(String(characters || ""))
+        .filter((c) => !/\s/.test(c))
+        .map((c) => c.codePointAt(0))
+    )
+  );
+  const out = [];
+  const seen = new Set();
+  for (const fam of cssFamilyList(cssFamily)) {
+    if (out.length >= MAX_FONT_CANDIDATES) break;
+    const key = fam.toLowerCase();
+    const same = [];
+    for (const f of faces) {
+      if (f.family.toLowerCase() !== key) continue;
+      if ((f.style !== "normal") !== italic) continue;
+      let have = 0;
+      if (!f.ranges) {
+        have = cps.length;
+      } else {
+        for (const cp of cps) {
+          if (f.ranges.some(([a, b]) => cp >= a && cp <= b)) have++;
+        }
+      }
+      const dist = weight < f.weightMin ? f.weightMin - weight : weight > f.weightMax ? weight - f.weightMax : 0;
+      same.push({ f, have, full: have === cps.length, dist });
+    }
+    if (same.length === 0) continue;
+    same.sort(
+      (a, b) =>
+        Number(b.full) - Number(a.full) ||
+        a.dist - b.dist ||
+        b.have - a.have ||
+        a.f.order - b.f.order
+    );
+    let added = 0;
+    for (const s of same) {
+      if (added >= 2 || out.length >= MAX_FONT_CANDIDATES) break;
+      if (seen.has(s.f.order)) continue;
+      seen.add(s.f.order);
+      out.push(s.f);
+      added++;
+    }
+  }
+  return out;
+}
+
+/** WOFF2/WOFF/sfnt/TTC magic; anything else is an error page, not a font. */
+function looksLikeFont(bytes) {
+  if (bytes.length < 4) return false;
+  const tag = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+  if (tag === "wOF2" || tag === "wOFF" || tag === "OTTO" || tag === "ttcf" || tag === "true") {
+    return true;
+  }
+  return bytes[0] === 0 && bytes[1] === 1 && bytes[2] === 0 && bytes[3] === 0;
+}
+
+async function fetchFontUrl(url, family) {
+  let entry = fontUrlCache.get(url);
+  if (entry === undefined) {
+    entry = null;
+    try {
+      const res = await fetch(url, { credentials: "omit" });
+      if (res.ok) {
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        if (bytes.length > 0 && bytes.length <= MAX_FONT_BYTES && looksLikeFont(bytes)) {
+          entry = { key: sha1Hex(bytes), data: bytesToBase64(bytes), size: bytes.length };
+        }
+      }
+    } catch {
+      // Network error or CORS refusal: the run falls back to the next face.
+    }
+    if (fontUrlCache.size > 80) fontUrlCache.clear();
+    fontUrlCache.set(url, entry);
+  }
+  return entry ? { ...entry, family } : null;
+}
+
+/**
+ * Load the page fonts needed by the text under `root`.
+ *
+ * Returns a bank:
+ *   { faces, loaded: Map<face.order, { key, family }>, data: { key: { family, data } } }
+ * `data` keeps only files that were loaded; sceneFromElement copies the ones
+ * its text nodes actually reference into the scene's top-level `fonts`.
+ */
+async function loadPageFonts(root) {
+  const doc = root.ownerDocument;
+  const win = doc.defaultView;
+  const faces = await collectFontFaces(doc);
+  const bank = { faces, loaded: new Map(), data: {}, keys: new Set() };
+  if (faces.length === 0) return bank;
+
+  let total = 0;
+  const loadFace = async (face) => {
+    if (bank.loaded.has(face.order)) return bank.loaded.get(face.order);
+    let result = null;
+    for (const url of face.urls) {
+      if (bank.keys.size >= MAX_FONT_COUNT) break;
+      const got = await fetchFontUrl(url, face.family);
+      if (!got) continue;
+      if (!bank.data[got.key] && total + got.size > MAX_TOTAL_FONT_BYTES) continue;
+      result = { key: got.key, family: face.family };
+      if (!bank.data[got.key]) {
+        total += got.size;
+        bank.data[got.key] = { family: face.family, data: got.data };
+        bank.keys.add(got.key);
+      }
+      break;
+    }
+    bank.loaded.set(face.order, result);
+    return result;
+  };
+
+  const wanted = new Set();
+  const visit = (el) => {
+    if (!el || el.nodeType !== 1) return;
+    if (SKIP_TAGS.has(el.tagName)) return;
+    const style = win.getComputedStyle(el);
+    if (!isVisible(el, style)) return;
+    const text = ownText(el, win);
+    if (text) {
+      for (const f of matchFaces(faces, style.fontFamily, computedWeight(style), isItalicStyle(style.fontStyle), text)) {
+        wanted.add(f);
+      }
+    }
+    for (const c of el.children) visit(c);
+  };
+  visit(root);
+
+  // Insertion order = first text that needs each face, so the primary font of
+  // the page is loaded before fallbacks when caps are tight.
+  for (const face of wanted) await loadFace(face);
+  return bank;
+}
+
+/** `fontRefs` for one text run; also records the keys used by the scene. */
+function fontRefsFor(bank, style, text, usedKeys) {
+  if (!bank || !bank.faces || bank.faces.length === 0) return [];
+  const faces = matchFaces(bank.faces, style.fontFamily, computedWeight(style), isItalicStyle(style.fontStyle), text);
+  const refs = [];
+  for (const f of faces) {
+    const e = bank.loaded.get(f.order);
+    if (e && bank.data[e.key] && !refs.includes(e.key)) {
+      refs.push(e.key);
+      usedKeys.add(e.key);
+    }
+  }
+  return refs;
+}
+
 function toHex(r, g, b) {
   const clamp = (n) => Math.max(0, Math.min(255, Math.round(n)));
   return (
@@ -1741,6 +2213,7 @@ function sceneFromElement(root, options = {}) {
     skipped: 0,
     images: 0,
     imagesSkipped: 0,
+    fonts: 0,
     truncated: false,
   };
   // Images loaded ahead of time (see loadImages): byUrl maps a URL to its
@@ -1748,6 +2221,19 @@ function sceneFromElement(root, options = {}) {
   // a bank, image layers are dropped (and counted in stats.imagesSkipped).
   const bank = options.images || null;
   const usedHashes = new Set();
+  // Page fonts loaded ahead of time (see loadPageFonts). Without a bank, text
+  // is laid out with bundled Inter.
+  const fontBank = options.fonts || null;
+  const usedFonts = new Set();
+
+  /** `fontRefs` + `italic` fields for a text run drawn with `style`. */
+  function fontFields(style, text) {
+    const refs = fontRefsFor(fontBank, style, text, usedFonts);
+    return {
+      ...(refs.length > 0 ? { fontRefs: refs } : {}),
+      ...(isItalicStyle(style.fontStyle) ? { italic: true } : {}),
+    };
+  }
 
   /** Raw background layers -> scene layers; url layers need loaded bytes. */
   function resolveLayers(rawLayers) {
@@ -2006,6 +2492,7 @@ function sceneFromElement(root, options = {}) {
       ...(style.opacity !== "" && Number(style.opacity) < 1
         ? { opacity: Number(style.opacity) }
         : {}),
+      ...fontFields(style, characters),
     };
 
     const lines = contentWidth > 0 ? lineBoxes(el) : null;
@@ -2073,6 +2560,7 @@ function sceneFromElement(root, options = {}) {
         size: px(rootComputed.fontSize) || 16,
         weight: Math.round(px(rootComputed.fontWeight)) || 400,
         fill: hexWithAlpha(parseColor(rootComputed.color)) ?? "#000000",
+        ...fontFields(rootComputed, rootText),
       },
     });
   }
@@ -2093,10 +2581,19 @@ function sceneFromElement(root, options = {}) {
       if (bank.data[hash]) images[hash] = bank.data[hash];
     }
   }
+  // Same for page fonts: a file no text node references is left out.
+  const fonts = {};
+  if (fontBank && fontBank.data) {
+    for (const key of usedFonts) {
+      if (fontBank.data[key]) fonts[key] = fontBank.data[key];
+    }
+  }
+  stats.fonts = Object.keys(fonts).length;
 
   const scene = {
     name,
     ...(Object.keys(images).length > 0 ? { images } : {}),
+    ...(Object.keys(fonts).length > 0 ? { fonts } : {}),
     elements: [
       {
         frame: {
@@ -2123,14 +2620,22 @@ function sceneFromElement(root, options = {}) {
    */
   async function captureScene(root, options = {}) {
     const urls = options.images ? [] : collectImageUrls(root);
-    const bank = options.images || (await loadImages(urls));
-    return sceneFromElement(root, { ...options, images: bank });
+    const [bank, fonts] = await Promise.all([
+      options.images || loadImages(urls),
+      options.fonts || loadPageFonts(root),
+    ]);
+    return sceneFromElement(root, { ...options, images: bank, fonts });
   }
 
   NS.sceneFromElement = sceneFromElement;
   NS.captureScene = captureScene;
   NS.collectImageUrls = collectImageUrls;
   NS.loadImages = loadImages;
+  NS.collectFontFaces = collectFontFaces;
+  NS.loadPageFonts = loadPageFonts;
+  NS.matchFaces = matchFaces;
+  NS.parseFontSrcUrls = parseFontSrcUrls;
+  NS.cssTextFontFaces = cssTextFontFaces;
   NS.sha1Hex = sha1Hex;
   NS.parseColor = parseColor;
 })();

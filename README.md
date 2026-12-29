@@ -1,11 +1,16 @@
 # CodeToFrame
 
-Copy a webpage, paste it onto a Figma canvas as real layers. No plugin, no
-account, no server, no upload.
+**Copy a rendered webpage and paste it into Figma Desktop as editable layers.**
+
+CodeToFrame is a Chrome extension backed by a Rust engine compiled to
+WebAssembly. There is no Figma plugin, no account, no server, and no upload:
+the page is converted locally, written to the Windows clipboard in Figma's own
+clipboard format, and pasted with `Ctrl+V`.
 
 The pieces Figma cares about are reverse engineered and reimplemented in Rust:
-the `fig-kiwi` payload, the kiwi message encoding, the glyph outlines text needs,
-and the Windows clipboard format. Everything runs locally.
+the `fig-kiwi` payload, the kiwi message encoding, the glyph outlines and text
+layout that Figma expects, and the Windows clipboard format. Everything runs
+locally.
 
 ## What works today
 
@@ -20,10 +25,11 @@ and the Windows clipboard format. Everything runs locally.
 | Labels inside styled spans/buttons (badges, pills) | proven |
 | Font collections (`.ttc`, first face) and non-Inter TrueType fonts passed as base64 `font` in the scene JSON | proven in Figma, measured (Cambria from `cambria.ttc` and Microsoft YaHei from `msyh.ttc`: glyph x and layout size identical in copy-back; Figma ink widths 572/612 px vs Chrome 572/613, MAD 7.02/8.86 of 255; see `STATUS-PASTE.md`) |
 | CFF/OTF fonts (`CFF ` table: Type 2 charstrings, local/global subroutines, plain and CID-keyed `FDArray`/`FDSelect`; cubics converted to quadratic segments) passed as base64 `font` in the scene JSON | proven in Figma, measured (Source Sans 3 Regular and Noto Sans JP Regular CID: glyph x, advances and layout size identical in copy-back; Figma ink widths 536/595 px vs Chrome 537/596, MAD 6.71/10.30 of 255, every ink run within 1 px; see `STATUS-PASTE.md`) |
+| WOFF 1/WOFF 2 web fonts and variable TrueType fonts (`wght` axis: outlines, advances, GPOS kerning deltas) | proven in Figma via page fonts, measured (Source Sans 3 variable at 400/700 vs Google's static weight files: 0 structure mismatches, worst outline/advance difference 0.000 units, 0/104,976 kerning pairs differ; variable Bold and Italic rows render in Figma within 1 px of Chrome; see `STATUS-PASTE.md`) |
+| Page `font-family` matching: `@font-face` faces from same-origin and CORS cross-origin stylesheets (including `@import` and nested `@media`/`@supports`), variable weight ranges, declared italics, `unicode-range`, fallback to bundled Inter | proven in Figma, measured (Source Sans 3 400/700/italic and Playfair Display 400/700 at 44 px from Google Fonts: copy-back glyph x, advances, layout size and family/style/weight labels identical to the payload; Figma ink widths within 1 px of Chrome, MAD 5.56-8.07 of 255, every ink run within 1 px; see `STATUS-PASTE.md`) |
 | Multi-line wrapping (from browser line breaks, width + line-height) | proven |
-| Left/center/right text alignment | left verified in Figma by pixel measurement; center offset engine-tested |
-| Baseline placement from measured browser font ascent | proven in Figma (ink within ~0.2-0.4px on title/body) |
-| Page `font-family` matching in the extension (it still always sends bundled Inter; the engine itself embeds any TrueType/`.ttc` face passed in the scene JSON `font` field) | not yet |
+| Left/center/right text alignment | proven in Figma, measured (centered lines' ink centers 349.5/349.0 vs the 512 px box center 350 at 1.25x; right-aligned lines share the right edge 667; clipboard copy-back offsets equal the payload; see `STATUS-PASTE.md`) |
+| Baseline placement from measured browser font ascent | proven in Figma (ink within ~0.2-0.4 px on title/body; page-font rows within 1 px) |
 | Borders: solid, dashed, dotted (`border: 2px dashed ...`), per-side widths (`border-left-width`, `border-bottom: 0`) | proven in Figma, measured (`dashPattern`, round caps on dotted, independent side weights; see `STATUS-PASTE.md`) |
 | Fill alpha, CSS opacity | proven in Figma (alpha/opacity fills match browser RGB) |
 | Inline words (`<b>`, `<a>`) kept inside paragraph text | proven in Figma (single text block, no duplicate words) |
@@ -38,10 +44,11 @@ and the Windows clipboard format. Everything runs locally.
 | Colour hints inside gradients (`red, 25%, blue`, multiple hints, hints outside 0..100%) | proven in Figma, measured (linear/radial/conic: 58/58 samples within 3/255 of the CSS model; stored stops identical; see `STATUS-PASTE.md`) |
 | `in <colour-space>` gradient interpolation (16 spaces: `srgb`, `srgb-linear`, `display-p3`, `a98-rgb`, `prophoto-rgb`, `rec2020`, `lab`, `lch`, `oklab`, `oklch`, `xyz`/`xyz-d65`, `xyz-d50`, `hsl`, `hwb`; hue methods `shorter`/`longer`/`increasing`/`decreasing`; with alpha and hints) | proven in Figma, measured (8 probes: 172/174 samples within 8/255, worst 7.2/255 on the steepest OKLCH sweep; stored stop lists identical to the scene JSON; see `STATUS-PASTE.md`) |
 
-"Proven" above means it was pasted into Figma Desktop and the node count was
-measured before and after — and, since a node-count PASS once hid a missing
-badge label and missing bold, checked against the scene JSON and a screenshot
-as well. The measurement protocol is in `spikes/clipboard-dump/STATUS-PASTE.md`.
+"Proven" above means it was pasted into Figma Desktop and verified against the
+scene JSON and the clipboard copy-back, and for visual features against
+Chrome's pixels as well — a node-count PASS once hid a missing badge label and
+missing bold. The measurement protocol and every recorded result are in
+`spikes/clipboard-dump/STATUS-PASTE.md`.
 
 ## Layout
 
@@ -59,15 +66,26 @@ Requires Rust with the `wasm32-unknown-unknown` target and Node.js 22+.
 
 ```bash
 npm run build      # build wasm into extension/codeframe_core.wasm
-npm test           # cargo test + DOM converter checks
+npm test           # wasm-feature and workspace Rust tests + DOM converter checks
 npm run test:e2e   # load extension/ unpacked in a real Chrome, exercise shortcut + popup
 ```
+
+`npm test` runs the `wasm` feature unit tests (`cargo test -p codeframe-core
+--lib --features wasm,no-zstd`), the rest of the workspace tests, and
+`tools/dom-convert-test.mjs`. The DOM converter test includes a real second
+origin for cross-origin stylesheets and checks page `@font-face` matching
+(variable weight ranges, static weights, declared and synthesized italics,
+family/weight fallback, missing-family fallback, `unicode-range`, face
+inventory and relative URL resolution).
 
 `tools/build-extension.mjs --watch` rebuilds the wasm on save. The e2e harness
 (`tools/extension-manifest-e2e.mjs`) loads the unpacked extension in a temporary
 Chrome profile, verifies the page is not injected before capture, then runs both
 the OS `Ctrl+Shift+E` shortcut and the popup button and decodes the resulting
-Windows clipboard payload.
+Windows clipboard payload. Its fixture serves a variable `@font-face` file and
+asserts the captured text node is labelled `Fixture Sans` Bold, carries seven
+glyphs and uses the weight-700 advance (`A` = 0.573 em, not the variable file's
+200 default and not Inter).
 
 ## Use the extension
 
@@ -112,6 +130,18 @@ front, so it writes a streaming frame (`0x00`), and Figma rejects it even though
 the decompressed bytes are identical. The wasm build skips zstd entirely and uses
 raw deflate for the message chunk, which Figma also accepts — proven by paste.
 
+**Why fonts travel with the payload.** Figma does not re-lay out pasted text; it
+renders the `derivedTextData` glyph outlines, positions and advances we send. A
+text layer therefore carries the outlines of the font it uses. For pages, the
+extension reads the page's `@font-face` rules, fetches the matching files
+(WOFF2/WOFF/SFNT, CORS-enabled, no credentials), keys them by SHA-1 and copies
+only the fonts actually referenced into a top-level font bank. The engine picks
+the first candidate covering the text, instances a variable font's `wght` axis
+from the CSS weight, lays out lines with that font's advances and GPOS kerning,
+and records the page's family/style/weight on the Figma layer. When no page font
+fits — no `@font-face`, an unsupported face, or missing glyphs — it falls back to
+the bundled Inter faces.
+
 ## Measured, not guessed
 
 `spikes/clipboard-dump/STATUS-PASTE.md` records what has been proven in Figma and
@@ -126,27 +156,44 @@ what has not. Two rules that came out of getting the measurement wrong first:
 
 ## Known limits
 
-- Every text layer uses the bundled Inter faces; the page's `font-family` is not
-  matched yet. `font-weight` is mapped to the nearest bundled face (400, 500,
-  600, 700). The engine can embed other fonts: a scene JSON text node with a
-  base64 `font` (TrueType `glyf` outlines, CFF 1 outlines plain or CID-keyed, or
-  a `.ttc` collection whose first face is used) renders with that font in Figma
-  — proven with Cambria, Microsoft YaHei, Source Sans 3 (CFF) and Noto Sans JP
-  (CFF CID). Limits: `.ttc` always takes face 0 (no face index), CFF2/`OTTO`
-  variable fonts are rejected, the deprecated `seac` accent form in `endchar`
-  is not composed, characters missing from the font are dropped (no fallback),
-  and the extension does not read page font files yet.
-- Text wraps when the browser wrapped it into more than one line: the converter
-  sends content width, line-height multiple and alignment, and the engine breaks
-  lines with Inter's advances. Because page fonts are not Inter yet, a line can
-  break one word earlier or later than in the browser. Single-line text is
-  shipped unwrapped. Explicit `<br>` line breaks are flattened to spaces.
-- Text layers are anchored at the line's content-area top with an explicit
-  baseline distance from the browser's `fontBoundingBoxAscent` (no extra
-  half-leading or `+1` nudge). Because the glyphs are Inter while the page may
-  use Segoe UI/system-ui, glyph ink can start ~1px off horizontally (side
-  bearings) and lines can be wider. Single-line labels in snug boxes with equal
-  side padding (badges, pills) are centered inside the content box.
+- **Fonts.** Text uses the first matching page `@font-face` face, otherwise the
+  bundled Inter faces (`font-weight` mapped to the nearest 400, 500, 600, 700
+  face). Page face matching follows the computed `font-family` stack order,
+  declared weight range, exact style (`italic`/`oblique` only match a non-normal
+  declared face; synthesized italics fall back to Inter) and `unicode-range`.
+  `src` prefers WOFF2, then WOFF, then SFNT, and skips `local()`, EOT and SVG.
+  Limits: at most 2 faces per family and 4 candidates per text node, 40 font
+  files, 2.5 MB per file and 8 MB in total; fonts are fetched with
+  `credentials: "omit"`, so files behind cookies or without CORS are skipped.
+  One font is chosen per text node: a line that needs several slices or faces
+  from different files (mixed scripts) is not split per character; the first
+  candidate covering every non-whitespace character wins, else Inter if it
+  covers everything, else the best-covering candidate. Characters missing from
+  the chosen font are dropped with a warning rather than rendered as tofu.
+- **Font formats.** TrueType `glyf` outlines (static, WOFF 1, WOFF 2), CFF 1
+  outlines plain or CID-keyed (cubics converted to quadratic segments; the
+  deprecated `seac` accent form in `endchar` is not composed), `.ttc`
+  collections (first face only), and variable TrueType fonts with a `wght`
+  axis (outlines, advances and GPOS `kern` variation deltas at the requested
+  weight). CFF2/`OTTO` variable fonts are rejected. The engine also accepts
+  fonts the page did not declare: a scene JSON text node can name a base64
+  `font` or reference the top-level `fonts` bank through `fontRefs` — proven in
+  Figma with Cambria, Microsoft YaHei, Source Sans 3 (CFF), Noto Sans JP (CFF
+  CID), WOFF/WOFF2 and variable Source Sans 3.
+- **Wrapping.** Text wraps when the browser wrapped it into more than one line:
+  the converter sends content width, line-height multiple and alignment, and the
+  engine breaks lines with the matched page font's advances and kerning (or
+  Inter's when falling back). A line can still break one word earlier or later
+  when the fallback font differs in width from the browser's font (for example
+  Arial on the page vs Inter in Figma). Single-line text is shipped unwrapped.
+  Explicit `<br>` line breaks are flattened to spaces.
+- **Positioning.** Text layers are anchored at the line's content-area top with
+  an explicit baseline distance from the browser's `fontBoundingBoxAscent` (no
+  extra half-leading or `+1` nudge). With a matched page font, glyph ink lines
+  up with Chrome within 1 px; a fallback font can be wider and start a pixel or
+  two off horizontally (side bearings). Single-line labels in snug boxes with
+  equal side padding (badges, pills) are centered inside the content box so a
+  fallback font still sits centered.
 - Boxes carry a solid fill, corner radius and a CSS border when every visible
   side shares one colour and one style from `solid`, `dashed`, `dotted`
   (proven on `RECTANGLE` nodes pasted in Figma; the same code path serves
@@ -272,3 +319,12 @@ what has not. Two rules that came out of getting the measurement wrong first:
   truncated rather than dropped.
 - The engine targets Figma's schema v110. If Figma changes it, the payload needs
   re-deriving from a fresh capture; `cargo test` will not catch that on its own.
+
+## License
+
+CodeToFrame is released under the [MIT License](LICENSE).
+
+Bundled font files remain under their own licenses: Inter
+(`crates/core/assets/fonts/LICENSE-Inter.txt`) and the Source Sans 3 test
+subsets (`crates/core/assets/fonts/LICENSE-SourceSans.txt`) are licensed under
+the SIL Open Font License 1.1.

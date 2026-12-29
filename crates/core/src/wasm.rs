@@ -18,6 +18,7 @@
 //! buffer is a human readable error instead of HTML.
 
 use std::alloc::{alloc, dealloc, Layout};
+use std::collections::HashMap;
 
 use crate::scene::text::TextSpec;
 use crate::{
@@ -224,9 +225,13 @@ fn build_from_json(text: &str) -> crate::Result<String> {
         .and_then(|v| v.as_array())
         .ok_or_else(|| crate::Error("scene JSON needs an `elements` array".into()))?;
 
+    // Page fonts travel once in a top-level `fonts` bank; text nodes refer to
+    // them by key so a font shared by hundreds of text nodes is not repeated
+    // hundreds of times in the JSON.
+    let font_bank = font_bank_field(&root);
     let mut built = Vec::with_capacity(elements.len());
     for el in elements {
-        built.push(element_from_json(el)?);
+        built.push(element_from_json(el, &font_bank)?);
     }
 
     let scene = Scene {
@@ -277,14 +282,17 @@ fn sha1_bytes(hex: &str) -> Option<[u8; 20]> {
     Some(out)
 }
 
-fn element_from_json(v: &serde_json::Value) -> crate::Result<Element> {
+fn element_from_json(
+    v: &serde_json::Value,
+    fonts: &HashMap<String, FontCandidate>,
+) -> crate::Result<Element> {
     if let Some(frame) = v.get("frame") {
         let children = frame
             .get("children")
             .and_then(|c| c.as_array())
             .map(|arr| {
                 arr.iter()
-                    .map(element_from_json)
+                    .map(|c| element_from_json(c, fonts))
                     .collect::<crate::Result<Vec<_>>>()
             })
             .transpose()?
@@ -323,19 +331,51 @@ fn element_from_json(v: &serde_json::Value) -> crate::Result<Element> {
             .and_then(|c| c.as_str())
             .ok_or_else(|| crate::Error("text element needs `characters`".into()))?;
         // The font travels with the call so the extension does not have to know
-        // where the glyph outlines come from. Without explicit bytes, pick one of
-        // the bundled Inter weights from the CSS weight the page computed.
-        let font = match text.get("font").and_then(|f| f.as_str()) {
-            Some(b64) => crate::base64_decode(b64)
-                .map_err(|e| crate::Error(format!("text `font` is not base64: {e}")))?,
-            None => bundled_font(num_field(text, "weight", 400.0).round() as i32).to_vec(),
+        // where the glyph outlines come from. Three sources, in order:
+        // explicit `font` bytes (probes and tests), page `@font-face`
+        // candidates chosen by cmap coverage (`fonts`), then bundled Inter
+        // weights picked from the CSS weight the page computed.
+        let requested_weight = text.get("weight").and_then(|w| w.as_f64()).map(|w| w as f32);
+        let pick_weight = requested_weight.unwrap_or(400.0);
+        let italic = text.get("italic").and_then(|b| b.as_bool()).unwrap_or(false);
+        let mut axis_weight: Option<f32> = None;
+        let mut label: Option<crate::scene::text::FontLabel> = None;
+        let font = if let Some(b64) = text.get("font").and_then(|f| f.as_str()) {
+            axis_weight = requested_weight;
+            crate::base64_decode(b64)
+                .map_err(|e| crate::Error(format!("text `font` is not base64: {e}")))?
+        } else {
+            let candidates = font_candidates(text, fonts);
+            match choose_page_font(&candidates, characters, pick_weight) {
+                Some(i) => {
+                    let c = &candidates[i];
+                    axis_weight = Some(pick_weight);
+                    let family = if !c.family.is_empty() {
+                        c.family.clone()
+                    } else {
+                        crate::font::TrueType::parse(c.bytes.clone())
+                            .ok()
+                            .and_then(|f| f.family_name())
+                            .unwrap_or_else(|| "Inter".to_string())
+                    };
+                    label = Some(crate::scene::text::FontLabel {
+                        family,
+                        style: style_for_weight(pick_weight, italic),
+                        weight: pick_weight.round().clamp(1.0, 1000.0) as i32,
+                    });
+                    c.bytes.clone()
+                }
+                None => bundled_font(pick_weight.round() as i32).to_vec(),
+            }
         };
         let mut spec = TextSpec::new(characters.to_string(), std::sync::Arc::new(font))
             .at(num_field(text, "x", 0.0), num_field(text, "y", 0.0))
             .size(num_field(text, "size", 16.0))
             .color(color_field(text)?.unwrap_or(Rgba::BLACK))
             .opacity(num_field(text, "opacity", 1.0))
-            .line_height(num_field(text, "lineHeight", 1.25));
+            .line_height(num_field(text, "lineHeight", 1.25))
+            .axis_weight(axis_weight)
+            .label(label);
         if let Some(b) = text.get("baseline").and_then(|b| b.as_f64()) {
             spec = spec.baseline(b as f32);
         }
@@ -358,6 +398,160 @@ fn element_from_json(v: &serde_json::Value) -> crate::Result<Element> {
     Err(crate::Error(
         "each element needs one of `frame`, `rect` or `text`".into(),
     ))
+}
+
+/// One `@font-face` file the extension found for this text node, in CSS
+/// preference order. `family` is the page's CSS family name.
+#[derive(Clone)]
+struct FontCandidate {
+    family: String,
+    bytes: Vec<u8>,
+}
+
+/// Top-level `fonts: { "<key>": { "family": "...", "data": "<base64>" } }`.
+/// Entries that are malformed are skipped, never fatal: the text falls back
+/// to inline candidates or bundled Inter.
+fn font_bank_field(root: &serde_json::Value) -> HashMap<String, FontCandidate> {
+    let mut out = HashMap::new();
+    let Some(obj) = root.get("fonts").and_then(|v| v.as_object()) else {
+        return out;
+    };
+    for (key, value) in obj {
+        let Some(o) = value.as_object() else {
+            continue;
+        };
+        let Some(data) = o.get("data").and_then(|d| d.as_str()) else {
+            continue;
+        };
+        let Ok(bytes) = crate::base64_decode(data) else {
+            continue;
+        };
+        if bytes.is_empty() {
+            continue;
+        }
+        let family = o
+            .get("family")
+            .and_then(|f| f.as_str())
+            .unwrap_or("")
+            .to_string();
+        out.insert(key.clone(), FontCandidate { family, bytes });
+    }
+    out
+}
+
+/// Candidates for one text node, in preference order: inline `fonts` entries
+/// (probes, simple scenes) first, then `fontRefs` keys resolved through the
+/// scene's font bank.
+fn font_candidates(
+    text: &serde_json::Value,
+    bank: &HashMap<String, FontCandidate>,
+) -> Vec<FontCandidate> {
+    let mut out = Vec::new();
+    if let Some(arr) = text.get("fonts").and_then(|f| f.as_array()) {
+        for item in arr {
+            let (family, data) = match item {
+                serde_json::Value::String(s) => (String::new(), s.as_str()),
+                serde_json::Value::Object(o) => (
+                    o.get("family")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    o.get("data").and_then(|v| v.as_str()).unwrap_or(""),
+                ),
+                _ => continue,
+            };
+            if let Ok(bytes) = crate::base64_decode(data) {
+                out.push(FontCandidate { family, bytes });
+            }
+        }
+    }
+    if let Some(refs) = text.get("fontRefs").and_then(|f| f.as_array()) {
+        for r in refs {
+            if let Some(c) = r.as_str().and_then(|key| bank.get(key)) {
+                out.push(c.clone());
+            }
+        }
+    }
+    out
+}
+
+fn font_coverage(font: &crate::font::TrueType, needed: &[char]) -> usize {
+    needed
+        .iter()
+        .filter(|c| font.glyph_for_char(**c).is_some())
+        .count()
+}
+
+/// Index of the candidate to use for this text, or `None` for bundled Inter.
+///
+/// - The first candidate covering every non-whitespace character wins.
+/// - Otherwise bundled Inter wins if it covers everything.
+/// - Otherwise the font covering the most characters wins (a candidate wins
+///   ties: the page declared it). An empty text picks the first candidate,
+///   which only supplies the family label.
+/// - Candidates that do not parse are skipped.
+fn choose_page_font(
+    candidates: &[FontCandidate],
+    characters: &str,
+    weight: f32,
+) -> Option<usize> {
+    if candidates.is_empty() {
+        return None;
+    }
+    let needed: Vec<char> = characters.chars().filter(|c| !c.is_whitespace()).collect();
+    let bundled_have = crate::font::TrueType::parse(bundled_font(weight.round() as i32).to_vec())
+        .map(|f| font_coverage(&f, &needed))
+        .unwrap_or(0);
+
+    let mut best: Option<(usize, usize)> = None;
+    for (i, c) in candidates.iter().enumerate() {
+        let Ok(font) = crate::font::TrueType::parse(c.bytes.clone()) else {
+            continue;
+        };
+        let have = font_coverage(&font, &needed);
+        if have == needed.len() {
+            return Some(i);
+        }
+        if best.map_or(true, |(_, b)| have > b) {
+            best = Some((i, have));
+        }
+    }
+    if bundled_have == needed.len() {
+        return None;
+    }
+    match best {
+        Some((i, have)) if have >= bundled_have => Some(i),
+        _ => None,
+    }
+}
+
+/// Figma-style face name for a CSS weight and slant.
+fn style_for_weight(weight: f32, italic: bool) -> String {
+    let w = weight.round() as i32;
+    let face = if w < 150 {
+        "Thin"
+    } else if w < 250 {
+        "ExtraLight"
+    } else if w < 350 {
+        "Light"
+    } else if w < 450 {
+        "Regular"
+    } else if w < 550 {
+        "Medium"
+    } else if w < 650 {
+        "SemiBold"
+    } else if w < 750 {
+        "Bold"
+    } else if w < 850 {
+        "ExtraBold"
+    } else {
+        "Black"
+    };
+    match (face, italic) {
+        ("Regular", true) => "Italic".into(),
+        (f, true) => format!("{f} Italic"),
+        (f, false) => f.into(),
+    }
 }
 
 /// Inter faces bundled into the module, chosen by CSS weight.
@@ -819,5 +1013,93 @@ mod tests {
         for (key, w) in ["m00", "m01", "m02", "m10", "m11", "m12"].iter().zip(want) {
             assert_eq!(t.float(key), Some(w).filter(|w: &f32| w.is_finite()));
         }
+    }
+
+    #[test]
+    fn json_font_bank_labels_page_fonts_and_falls_back_to_inter() {
+        // A page font that covers "AVToea." but not "Zebr": the first node must
+        // be labelled with the page's family, style and weight; the second must
+        // fall back to bundled Inter instead of rendering tofu.
+        let page = include_bytes!("../assets/fonts/SourceSans3-Variable-subset.woff2");
+        let partial = include_bytes!("../assets/fonts/SourceSans3-Regular-subset.woff2");
+        let page_b64 = crate::base64_encode(page);
+        let json = format!(
+            r##"{{
+          "name": "FontTest",
+          "fonts": {{
+            "page": {{ "family": "Source Sans 3", "data": "{page_b64}" }},
+            "bad": {{ "family": "Broken", "data": "!!!not-base64!!!" }},
+            "nodata": {{ "family": "Broken" }}
+          }},
+          "elements": [
+            {{ "text": {{ "characters": "AVToea.", "x": 0, "y": 0, "size": 20, "weight": 700,
+                         "italic": true, "fontRefs": ["bad", "nodata", "page"] }} }},
+            {{ "text": {{ "characters": "Zebr", "x": 0, "y": 40, "size": 20, "weight": 600,
+                         "fontRefs": ["page"] }} }},
+            {{ "text": {{ "characters": "Plain", "x": 0, "y": 80, "size": 20 }} }}
+          ]
+        }}"##
+        );
+        let html = build_from_json(&json).expect("font bank scene must build");
+        let raw = crate::extract_from_cf_html(&html).expect("payload");
+        let payload = crate::Payload::decode(&raw).expect("decode payload");
+        let codec = crate::Codec::new(&payload.schema);
+        let msg = codec
+            .decode_by_name("Message", &payload.message_bytes().unwrap())
+            .expect("decode message");
+        let nodes: Vec<_> = msg
+            .array("nodeChanges")
+            .unwrap()
+            .iter()
+            .filter_map(|n| n.as_message())
+            .collect();
+        let text_node = |chars: &str| {
+            nodes
+                .iter()
+                .find(|n| n.text("name") == Some(chars))
+                .unwrap_or_else(|| panic!("text node {chars} missing"))
+        };
+
+        let styled = text_node("AVToea.");
+        let name = styled.sub("fontName").unwrap();
+        assert_eq!(name.text("family"), Some("Source Sans 3"));
+        assert_eq!(name.text("style"), Some("Bold Italic"));
+        let meta = styled
+            .sub("derivedTextData")
+            .unwrap()
+            .array("fontMetaData")
+            .unwrap()[0]
+            .as_message()
+            .unwrap();
+        assert_eq!(meta.sub("key").unwrap().text("family"), Some("Source Sans 3"));
+        assert_eq!(meta.sub("key").unwrap().text("style"), Some("Bold Italic"));
+        assert_eq!(meta.get("fontWeight"), Some(&Value::Int(700)));
+        // Glyphs come from the page font, not Inter: 7 characters, 7 outlines.
+        assert_eq!(
+            styled.sub("derivedTextData").unwrap().array("glyphs").unwrap().len(),
+            7
+        );
+
+        let fallback = text_node("Zebr");
+        assert_eq!(fallback.sub("fontName").unwrap().text("family"), Some("Inter"));
+        assert_eq!(fallback.sub("fontName").unwrap().text("style"), Some("SemiBold"));
+
+        let plain = text_node("Plain");
+        assert_eq!(plain.sub("fontName").unwrap().text("family"), Some("Inter"));
+        assert_eq!(plain.sub("fontName").unwrap().text("style"), Some("Regular"));
+
+        // Direct selection rules: first full-coverage candidate wins, Inter
+        // wins when it covers everything and no candidate does, and a partial
+        // candidate beats Inter only when it covers more characters.
+        let cands = vec![
+            FontCandidate { family: "A".into(), bytes: page.to_vec() },
+            FontCandidate { family: "B".into(), bytes: partial.to_vec() },
+        ];
+        assert_eq!(choose_page_font(&cands, "AVToea.", 400.0), Some(0));
+        assert_eq!(choose_page_font(&cands, "Zebr", 400.0), None);
+        // Neither the page font nor Inter has U+4E00: the page font wins the
+        // tie on the seven characters both cover.
+        assert_eq!(choose_page_font(&cands, "AVToea.\u{4e00}", 400.0), Some(0));
+        assert_eq!(choose_page_font(&[], "AVToea.", 400.0), None);
     }
 }

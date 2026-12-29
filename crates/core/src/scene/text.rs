@@ -60,6 +60,21 @@ pub struct TextSpec {
     pub align: TextAlign,
     /// Which face to resolve when the caller passes a family name.
     pub font: FontSource,
+    /// CSS weight applied to a variable font's `wght` axis. `None` keeps the
+    /// font's default instance.
+    pub axis_weight: Option<f32>,
+    /// Family / style / weight to record in Figma metadata when the caller
+    /// matched a page `@font-face` (the file's own name table may name another
+    /// instance, e.g. Google's "Source Sans 3 ExtraLight" variable file used
+    /// at weight 400).
+    pub label: Option<FontLabel>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FontLabel {
+    pub family: String,
+    pub style: String,
+    pub weight: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -82,7 +97,19 @@ impl TextSpec {
             box_height: None,
             align: TextAlign::Left,
             font: FontSource::TrueTypeBytes(font_bytes),
+            axis_weight: None,
+            label: None,
         }
+    }
+
+    pub fn axis_weight(mut self, weight: Option<f32>) -> Self {
+        self.axis_weight = weight;
+        self
+    }
+
+    pub fn label(mut self, label: Option<FontLabel>) -> Self {
+        self.label = label;
+        self
     }
 
     pub fn at(mut self, x: f32, y: f32) -> Self {
@@ -145,15 +172,28 @@ pub struct Layout {
 /// blobs to the shared pool.
 pub fn layout(spec: &TextSpec, blobs: &mut Vec<Vec<u8>>) -> Result<Layout, Error> {
     let FontSource::TrueTypeBytes(bytes) = &spec.font;
-    let font = TrueType::parse((**bytes).clone())?;
+    let font = TrueType::parse_weighted((**bytes).clone(), spec.axis_weight)?;
     let upm = font.units_per_em as f32;
 
-    let family = font.family_name().unwrap_or_else(|| "Inter".to_string());
-    let style = font
-        .subfamily_name()
-        .map(|s| simplify_style(&s))
-        .unwrap_or_else(|| "Regular".to_string());
-    let weight = weight_of_style(&style);
+    let family = spec
+        .label
+        .as_ref()
+        .map(|l| l.family.clone())
+        .unwrap_or_else(|| font.family_name().unwrap_or_else(|| "Inter".to_string()));
+    let style = spec
+        .label
+        .as_ref()
+        .map(|l| l.style.clone())
+        .unwrap_or_else(|| {
+            font.subfamily_name()
+                .map(|s| simplify_style(&s))
+                .unwrap_or_else(|| "Regular".to_string())
+        });
+    let weight = spec
+        .label
+        .as_ref()
+        .map(|l| l.weight)
+        .unwrap_or_else(|| weight_of_style(&style));
 
     let line_height = spec.size * spec.line_height_multiple;
     let ascent = (font.ascender as f32 / upm) * spec.size;

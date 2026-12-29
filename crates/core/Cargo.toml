@@ -12,6 +12,13 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 # Pure-Rust deflate; compiles for wasm32-unknown-unknown without a C toolchain.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# WOFF2 -> sfnt (brotli + transformed glyf reconstruction), pure Rust. Web
+# pages serve @font-face files as WOFF2, so page font matching needs it.
+woff2-patched = "0.4"
+# Variable fonts: draws TrueType (`glyf` + `gvar`) outlines at a `wght`
+# location. Modern Google Fonts / variable `@font-face` files are variable;
+# their default instance is not always the weight the page asks for.
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
 # Native-only zstd. Gated because zstd-sys needs a C compiler and libc, which a
 # wasm build does not have. The wasm target therefore uses the deflate chunk,
 # which Figma also accepts — proven by paste, not assumed.
