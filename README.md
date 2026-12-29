@@ -18,11 +18,12 @@ and the Windows clipboard format. Everything runs locally.
 | Kerning from `GPOS` (`kern` feature: PairPos formats 1 and 2, extension lookups) and the legacy `kern` table (format 0) | proven in Figma, measured (bundled Inter pairs match Chrome/HarfBuzz exactly; `AVATAR To` glyph x 0/49.727/99.453/147.852/192.695/247.891/321.875/367.266; Figma ink width 510 vs Chrome 511 px, unkerned 549; see `STATUS-PASTE.md`) |
 | Bundled Inter weights: Regular, Medium, SemiBold, Bold | proven |
 | Labels inside styled spans/buttons (badges, pills) | proven |
-| CFF/OTF fonts, `.ttc` collections | not yet |
+| Font collections (`.ttc`, first face) and non-Inter TrueType fonts passed as base64 `font` in the scene JSON | proven in Figma, measured (Cambria from `cambria.ttc` and Microsoft YaHei from `msyh.ttc`: glyph x and layout size identical in copy-back; Figma ink widths 572/612 px vs Chrome 572/613, MAD 7.02/8.86 of 255; see `STATUS-PASTE.md`) |
+| CFF/OTF fonts | not yet |
 | Multi-line wrapping (from browser line breaks, width + line-height) | proven |
 | Left/center/right text alignment | left verified in Figma by pixel measurement; center offset engine-tested |
 | Baseline placement from measured browser font ascent | proven in Figma (ink within ~0.2-0.4px on title/body) |
-| Page fonts other than Inter (family is always Inter) | not yet |
+| Page `font-family` matching in the extension (it still always sends bundled Inter; the engine itself embeds any TrueType/`.ttc` face passed in the scene JSON `font` field) | not yet |
 | Borders: solid, dashed, dotted (`border: 2px dashed ...`), per-side widths (`border-left-width`, `border-bottom: 0`) | proven in Figma, measured (`dashPattern`, round caps on dotted, independent side weights; see `STATUS-PASTE.md`) |
 | Fill alpha, CSS opacity | proven in Figma (alpha/opacity fills match browser RGB) |
 | Inline words (`<b>`, `<a>`) kept inside paragraph text | proven in Figma (single text block, no duplicate words) |
@@ -127,7 +128,12 @@ what has not. Two rules that came out of getting the measurement wrong first:
 
 - Every text layer uses the bundled Inter faces; the page's `font-family` is not
   matched yet. `font-weight` is mapped to the nearest bundled face (400, 500,
-  600, 700).
+  600, 700). The engine can embed other fonts: a scene JSON text node with a
+  base64 `font` (TrueType/OpenType `glyf` outlines, or a `.ttc` collection whose
+  first face is used) renders with that font in Figma — proven with Cambria and
+  Microsoft YaHei. Limits: `.ttc` always takes face 0 (no face index), CFF/CFF2
+  outlines and variable-font axes are rejected, and the extension does not read
+  page font files yet.
 - Text wraps when the browser wrapped it into more than one line: the converter
   sends content width, line-height multiple and alignment, and the engine breaks
   lines with Inter's advances. Because page fonts are not Inter yet, a line can

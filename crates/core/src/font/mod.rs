@@ -1,8 +1,9 @@
 //! Dependency-free TrueType/sfnt reader.
 //!
 //! Supports: `head`, `hhea`, `maxp`, `hmtx`, `cmap` (formats 4 and 12), `loca`,
-//! `glyf` (simple + composite glyphs) and `name`. CFF-flavoured fonts are
-//! rejected with a clear error.
+//! `glyf` (simple + composite glyphs) and `name`. Font collections (`.ttc`)
+//! are read as their first face. CFF-flavoured fonts are rejected with a
+//! clear error.
 
 pub mod blob;
 
@@ -178,16 +179,29 @@ impl TrueType {
         if !is_sfnt {
             return Err(Error("not an sfnt font (unknown signature)".into()));
         }
-        if &data[0..4] == b"ttcf" {
-            return Err(Error(
-                "font collections (.ttc) are not supported yet; extract a single font".into(),
-            ));
-        }
+        // A font collection (.ttc) starts with a `ttcf` header that lists the
+        // offset of each face's sfnt table directory. Table offsets inside the
+        // collection stay absolute (from the start of the file), so reading
+        // the first face only means starting at its directory.
+        let base = if &data[0..4] == b"ttcf" {
+            let faces = u32_at(&data, 8)? as usize;
+            if faces == 0 {
+                return Err(Error("font collection (.ttc) contains no fonts".into()));
+            }
+            let first = u32_at(&data, 12)? as usize;
+            // The directory must sit after the header and inside the file.
+            if first < 16 || first + 12 > data.len() {
+                return Err(Error("font collection (.ttc) has an invalid face offset".into()));
+            }
+            first
+        } else {
+            0
+        };
 
-        let num_tables = u16_at(&data, 4)? as usize;
+        let num_tables = u16_at(&data, base + 4)? as usize;
         let mut tables = Vec::with_capacity(num_tables);
         for i in 0..num_tables {
-            let rec = 12 + i * 16;
+            let rec = base + 12 + i * 16;
             let tag = String::from_utf8_lossy(&data[rec..rec + 4]).to_string();
             let table = Table {
                 offset: u32_at(&data, rec + 8)? as usize,
@@ -954,6 +968,111 @@ mod tests {
             (stem_cx - dot_cx).abs() < 60.0,
             "dot center {dot_cx} must sit over stem center {stem_cx} (stem={stem:?}, dot={dot:?})"
         );
+    }
+
+    /// Wrap standalone TrueType files into a `.ttc` collection: a `ttcf`
+    /// header, one directory offset per face, then the files back to back with
+    /// every table offset rebased to the start of the collection.
+    fn build_ttc(fonts: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"ttcf");
+        out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        out.extend_from_slice(&(fonts.len() as u32).to_be_bytes());
+        let mut at = 12 + 4 * fonts.len();
+        for f in fonts {
+            out.extend_from_slice(&(at as u32).to_be_bytes());
+            at += f.len();
+        }
+        for f in fonts {
+            let start = out.len();
+            out.extend_from_slice(f);
+            let num_tables = u16::from_be_bytes([f[4], f[5]]) as usize;
+            for i in 0..num_tables {
+                let rec = start + 12 + i * 16 + 8;
+                let old = u32::from_be_bytes([out[rec], out[rec + 1], out[rec + 2], out[rec + 3]]);
+                let new = old + start as u32;
+                out[rec..rec + 4].copy_from_slice(&new.to_be_bytes());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn ttc_reads_first_face_with_kerning_and_outlines() {
+        let regular = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
+        let bold = include_bytes!("../../assets/fonts/Inter-Bold.ttf");
+        let ttc = build_ttc(&[regular.as_slice(), bold.as_slice()]);
+        let font = TrueType::parse(ttc).unwrap();
+        let plain_regular = TrueType::parse(regular.to_vec()).unwrap();
+        let plain_bold = TrueType::parse(bold.to_vec()).unwrap();
+
+        assert_eq!(font.family_name(), plain_regular.family_name());
+        assert_eq!(font.subfamily_name().as_deref(), Some("Regular"));
+        let ga = font.glyph_for_char('A').unwrap();
+        let gv = font.glyph_for_char('V').unwrap();
+        assert_eq!(font.advance_width(ga), plain_regular.advance_width(ga));
+        assert_ne!(
+            font.advance_width(ga),
+            plain_bold.advance_width(ga),
+            "the collection must resolve face 0, not face 1"
+        );
+        assert_eq!(font.kern(ga, gv), plain_regular.kern(ga, gv));
+        assert!(font.kern(ga, gv).is_some(), "GPOS kern must survive the rebased offsets");
+        assert_eq!(
+            font.glyph_contours(ga).unwrap(),
+            plain_regular.glyph_contours(ga).unwrap()
+        );
+        assert_eq!(font.num_glyphs, plain_regular.num_glyphs);
+    }
+
+    #[test]
+    fn ttc_takes_the_face_the_header_points_at() {
+        let regular = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
+        let bold = include_bytes!("../../assets/fonts/Inter-Bold.ttf");
+        // Bold first: the first face of the collection is now Bold.
+        let ttc = build_ttc(&[bold.as_slice(), regular.as_slice()]);
+        let font = TrueType::parse(ttc).unwrap();
+        let plain_bold = TrueType::parse(bold.to_vec()).unwrap();
+        assert_eq!(font.subfamily_name().as_deref(), Some("Bold"));
+        assert_eq!(
+            font.advance_width(font.glyph_for_char('A').unwrap()),
+            plain_bold.advance_width(plain_bold.glyph_for_char('A').unwrap())
+        );
+    }
+
+    #[test]
+    fn ttc_rejects_empty_and_truncated_collections() {
+        let mut zero = b"ttcf".to_vec();
+        zero.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        zero.extend_from_slice(&0u32.to_be_bytes());
+        zero.extend_from_slice(&0u32.to_be_bytes());
+        assert!(TrueType::parse(zero).is_err());
+
+        // One face, but its directory offset points past the end of the file.
+        let mut past = b"ttcf".to_vec();
+        past.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        past.extend_from_slice(&1u32.to_be_bytes());
+        past.extend_from_slice(&16u32.to_be_bytes());
+        past.extend_from_slice(&[0u8; 8]);
+        assert!(TrueType::parse(past).is_err());
+    }
+
+    #[test]
+    fn reads_first_face_of_system_ttc_if_present() {
+        // Cambria (face 0 = Cambria, face 1 = Cambria Math), TrueType outlines.
+        let path = r"C:\Windows\Fonts\cambria.ttc";
+        let Ok(bytes) = std::fs::read(path) else {
+            eprintln!("skipping: {path} not available");
+            return;
+        };
+        let font = TrueType::parse(bytes).unwrap();
+        assert_eq!(font.family_name().as_deref(), Some("Cambria"));
+        let gid = font.glyph_for_char('A').unwrap();
+        assert!(!font.glyph_contours(gid).unwrap().is_empty());
+        assert!(font.advance_width(gid) > 0.0);
+        // Accented composite glyph.
+        let gid = font.glyph_for_char('é').unwrap();
+        assert!(font.glyph_contours(gid).unwrap().len() >= 2);
     }
 
     #[test]

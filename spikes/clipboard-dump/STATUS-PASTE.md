@@ -661,3 +661,67 @@ kalau pengguna memberi izin saat itu juga. Bersihkan hasil percobaan dengan
   Copy-back pasca-bersih (`kp-baseline-after.html`): nodeChanges 3.799, Page 1
   direct children 44, 0 node probe tersisa. Figma ditutup, registry
   dibersihkan: 26 entri (SP-01 id 1, SP-05 id 24).
+
+## 2026-12-29 - Font collections (.ttc) and non-Inter fonts in Figma
+
+- `crates/core/src/font/mod.rs`: `TrueType::parse` accepts a `.ttc` (`ttcf`)
+  collection and reads its first face: the header's face offset is the base of
+  the sfnt table directory, and table offsets inside the collection stay
+  absolute from the start of the file. Empty collections and face offsets
+  outside the file are rejected. GPOS kerning and `glyf` outlines work on the
+  selected face unchanged.
+- Unit tests (in `font` module): a synthetic TTC built from Inter Regular
+  (face 0) + Bold (face 1) resolves Regular's advances, GPOS kerning and
+  outlines (and differs from Bold); swapping the order resolves Bold; empty and
+  truncated collections error; plus a real `C:\Windows\Fonts\cambria.ttc` test
+  when present (family Cambria, outlines and accented composite). `cargo test`
+  font module: 7/7 pass. WASM rebuilt (1951.5 KB).
+- No extension change: the engine already accepts explicit `font` bytes as
+  base64 in the scene JSON (`text.font`), so `.ttc` and non-Inter TrueType
+  fonts can be embedded. The Chrome extension still always sends bundled Inter.
+- Probe scene (`ttc-probe-scene.json`, 28.7 MB because it carries the two font
+  files; paste payload only 50,651 chars):
+  - `div#t1` 512x67 -> text "Kerning AVATAR To", 56 px, weight 400, Cambria
+    from `cambria.ttc` (1,792,664 bytes). Layout 463.996 x 67.2, baseline 53.98,
+    15 glyphs at x = 0, 34.02, 61.33, 84.49, 115.75, 131.30, 162.56, 202.56,
+    234.14, 263.24, 294.85, 323.61, 358.50, 405.62, 434.27.
+  - `div#t2` 512x53 -> text "设计 CodeToFrame 你好", 44 px, weight 400,
+    Microsoft YaHei from `msyh.ttc` (19,704,352 bytes). Layout 491.541 x 52.8,
+    baseline 43.92, 15 glyphs at x = 0, 44.00, 101.02, 130.45, 158.43, 186.57,
+    211.54, 231.86, 259.83, 283.21, 300.01, 324.33, 365.56, 403.54, 447.54.
+- Chrome reference (`ttc-ref.png`): the same page in headless Chrome 159 at DPR
+  1.25 with `@font-face` pointing at the two `.ttc` files: ink rows
+  y 44..106 and y 184..236 (700x375).
+- Figma Desktop (PBL, Page 1, white frame `div#p1` 560x300): pasted at 100%
+  zoom. Copy-back (`tc-copyback.html`, Ctrl+C right after paste): 8
+  nodeChanges; glyph x arrays equal the engine output exactly; layoutSize
+  463.99609375 x 67.20000457763672 and 491.541015625 x 52.80000305175781;
+  fontName family "Cambria" (postscript "Cambria") and "Microsoft YaHei"
+  (postscript "MicrosoftYaHei"); fontMetaData carries the same families. So
+  Figma renders the glyph blobs of both fonts, including CJK.
+- Pixel measurement (`tc-clean.png` vs `ttc-ref.png`, `measure-ttc.py`, DPR
+  1.25): Figma white frame at x 533..1231, y 354..727 (699x374 px screen).
+  Row 1 Cambria: Figma ink x 34..605 width 572, y 45..106 (height 62); Chrome
+  x 34..605 width 572, y 44..106 (63). MAD 7.02/255 over 43,338 px (best shift
+  dx=1, dy=0; 1,897 px >64). Ink runs 10 vs 11: the 1-px gap between T and o
+  (Chrome 539-575 | 577-605) closes in Figma (539-605); all other run starts
+  and ends agree within 1 px.
+  Row 2 Microsoft YaHei: Figma ink x 31..642 width 612, y 184..235 (52);
+  Chrome x 31..643 width 613, y 184..236 (53). MAD 8.86/255 over 36,348 px
+  (best shift dx=1, dy=1; 2,316 px >64). Both have 14 ink runs; per-run
+  start/end differences are 0 or +1 px. The higher MAD than Inter vs Chrome
+  (2.91/255) is rasteriser difference on hinted system fonts, not placement:
+  the right edges and every run boundary line up within one screen pixel.
+- Cleanup: plugin guard-ID sementara "CTF TTC Cleanup" (hanya menghapus FRAME
+  `div#p1` 560x300 berisi dua anak `div#t1` 512x67 "Kerning AVATAR To" dan
+  `div#t2` 512x53 "设计 CodeToFrame 你好"). Catatan: percobaan pertama
+  menjalankan Quick Actions terlalu cepat (Enter sebelum hasil filter selesai)
+  menjalankan plugin lain dari daftar Recents yang meninggalkan FRAME 1x1
+  bernama "Frame 1" di (2603, -203) pada Page 1; plugin guard yang sama
+  ditambah aturan ketat (FRAME "Frame 1", 1x1, posisi 2603,-203, tanpa anak)
+  menghapusnya, lalu copy-back pasca-bersih (`tc-baseline-after.html`):
+  nodeChanges 3.799, Page 1 direct children 44, 0 node probe/stray tersisa.
+  Dibanding `kp-baseline-after.html` (baseline bersih sebelumnya): identik
+  kecuali sessionID sementara CANVAS "Internal Only Canvas" (20005479 ->
+  20005480) dan dua node yang parentIndex-nya menunjuk canvas itu. Figma
+  ditutup, registry dibersihkan: 26 entri (SP-01 id 1, SP-05 id 24).
