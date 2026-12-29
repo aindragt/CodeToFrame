@@ -3,8 +3,9 @@
 
 use codeframe_core::kiwi::{Message, Value};
 use codeframe_core::scene::{
-    css_gradient_transform, BackgroundLayer, Border, BorderStyle, Builder, Element, Frame,
-    GradientStop, ImageFill, ImageScaleMode, LinearGradient, Rgba, Rect, Scene, Shadow, Templates,
+    css_conic_transform, css_gradient_transform, css_radial_transform, BackgroundLayer, Border,
+    BorderStyle, Builder, ConicGradient, Element, Frame, GradientStop, ImageFill, ImageScaleMode,
+    LinearGradient, RadialGradient, Rgba, Rect, Scene, Shadow, Templates,
 };
 
 fn build(elements: Vec<Element>) -> Vec<codeframe_core::kiwi::Message> {
@@ -517,4 +518,126 @@ fn border_with_zero_widths_is_not_emitted() {
     assert!(arr(n.get("strokePaints").unwrap()).is_empty());
     assert!(n.get("dashPattern").is_none());
     assert!(n.get("borderStrokeWeightsIndependent").is_none());
+}
+
+#[test]
+fn css_radial_transform_maps_css_ellipse_onto_figma_circle() {
+    // Centred ending ellipse touching all four sides -> identity (Figma's own
+    // default radial gradient: circle radius 0.5 around (0.5, 0.5)).
+    let id = css_radial_transform(200.0, 100.0, 100.0, 50.0, 100.0, 50.0);
+    for (got, want) in id.iter().zip([1.0, 0.0, 0.0, 0.0, 1.0, 0.0]) {
+        assert!((got - want).abs() < 1e-5, "centred half-box ellipse must be identity: {id:?}");
+    }
+    // Arbitrary centre, ellipse radii and box: the centre lands on (0.5, 0.5),
+    // points on the CSS ending ellipse land on the radius-0.5 circle, and the
+    // corners of the box fall outside it.
+    let (w, hf) = (320.0f32, 140.0f32);
+    for (cx, cy, rx, ry) in [(30.0f32, 20.0f32, 60.0f32, 25.0f32), (250.0, 90.0, 80.0, 40.0), (160.0, 70.0, 20.0, 55.0)] {
+        let [m00, m01, m02, m10, m11, m12] = css_radial_transform(w, hf, cx, cy, rx, ry);
+        let gx = |x: f32, y: f32| m00 * (x / w) + m01 * (y / hf) + m02;
+        let gy = |x: f32, y: f32| m10 * (x / w) + m11 * (y / hf) + m12;
+        let dist = |x: f32, y: f32| ((gx(x, y) - 0.5).powi(2) + (gy(x, y) - 0.5).powi(2)).sqrt();
+        assert!(dist(cx, cy) < 1e-5, "centre must map to gradient centre");
+        for (fx, fy) in [(1.0f32, 0.0f32), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (0.6, 0.8), (-0.28, -0.96)] {
+            let d = dist(cx + fx * rx, cy + fy * ry);
+            assert!((d - 0.5).abs() < 1e-4, "ellipse point ({fx},{fy}) maps at {d}, expected 0.5");
+        }
+    }
+}
+
+#[test]
+fn css_conic_transform_puts_css_from_ray_on_gradient_angle_zero() {
+    // Gradient-space angle in degrees clockwise from east, as Figma's angular
+    // gradient sweep is assumed to run (calibrated against Figma Desktop).
+    let (w, hf) = (240.0f32, 120.0f32);
+    for from in [0.0f32, 45.0, 90.0, 180.0, 270.0, -45.0, 313.0] {
+        for (cx, cy) in [(w / 2.0, hf / 2.0), (40.0, 30.0), (200.0, 90.0)] {
+            let [m00, m01, m02, m10, m11, m12] = css_conic_transform(w, hf, cx, cy, from);
+            let map = |x: f32, y: f32| (m00 * (x / w) + m01 * (y / hf) + m02, m10 * (x / w) + m11 * (y / hf) + m12);
+            let (gx, gy) = map(cx, cy);
+            assert!((gx - 0.5).abs() < 1e-4 && (gy - 0.5).abs() < 1e-4, "centre must map to (0.5, 0.5)");
+            let ang = |x: f32, y: f32| {
+                let (gx, gy) = map(x, y);
+                (gy - 0.5).atan2(gx - 0.5).to_degrees()
+            };
+            // CSS angle t (0 = up, clockwise) -> pixel direction (sin t, -cos t).
+            let dir = |deg: f32| (deg.to_radians().sin(), -deg.to_radians().cos());
+            let d0 = dir(from);
+            let (r, s) = (60.0f32, 30.0f32);
+            let a0 = ang(cx + d0.0 * r, cy + d0.1 * r);
+            assert!(a0.abs() < 1e-3 || (a0.abs() - 360.0).abs() < 1e-3, "from={from}: start ray at {a0} deg");
+            let d90 = dir(from + 90.0);
+            let (mut a90, _) = (ang(cx + d90.0 * s, cy + d90.1 * s), 0);
+            if a90 < 0.0 {
+                a90 += 360.0;
+            }
+            assert!((a90 - 90.0).abs() < 1.0, "from={from}: quarter turn ray at {a90} deg");
+        }
+    }
+    // Centred `from 0deg` on any box: straight up maps onto the gradient east
+    // ray from (0.5, 0.5) (the radius is scale-invariant for angular gradients).
+    let [m00, m01, m02, m10, m11, m12] = css_conic_transform(200.0, 100.0, 100.0, 50.0, 0.0);
+    let (gx, gy) = (m00 * 0.5 + m01 * 0.0 + m02, m10 * 0.5 + m11 * 0.0 + m12);
+    assert!((gy - 0.5).abs() < 1e-4 && gx > 0.5 + 1e-3, "up must map to gradient east, got {gx},{gy}");
+}
+
+#[test]
+fn rect_radial_and_conic_gradients_emit_figma_paints() {
+    let stops = || {
+        vec![
+            GradientStop { color: Rgba::rgba(1.0, 0.0, 0.0, 0.25), position: 0.0 },
+            GradientStop { color: Rgba::rgb(0.0, 0.0, 1.0), position: 0.6 },
+            GradientStop { color: Rgba::rgb(0.0, 1.0, 0.0), position: 1.0 },
+        ]
+    };
+    let rect = Rect {
+        name: "grads".into(),
+        size: (200.0, 100.0),
+        position: (0.0, 0.0),
+        fill: Some(Rgba::WHITE),
+        backgrounds: vec![
+            BackgroundLayer::Radial(RadialGradient {
+                center: (30.0, 20.0),
+                radii: (60.0, 25.0),
+                stops: stops(),
+            }),
+            BackgroundLayer::Conic(ConicGradient {
+                center: (100.0, 50.0),
+                from_deg: 45.0,
+                stops: stops(),
+            }),
+        ],
+        shadows: vec![],
+        radius: 0.0,
+        stroke: None,
+        opacity: 1.0,
+    };
+    let nodes = build(vec![Element::Rect(rect)]);
+    let r = nodes.iter().find(|n| n.text("name") == Some("grads")).unwrap();
+    let fp = arr(r.get("fillPaints").unwrap());
+    assert_eq!(fp.len(), 3, "solid, conic, radial (CSS top layer last)");
+    assert_eq!(kind(as_obj(&fp[0]).get("type").unwrap()), 0, "SOLID first");
+    let conic = as_obj(&fp[1]);
+    assert_eq!(kind(conic.get("type").unwrap()), 3, "GRADIENT_ANGULAR");
+    let radial = as_obj(&fp[2]);
+    assert_eq!(kind(radial.get("type").unwrap()), 2, "GRADIENT_RADIAL");
+
+    let ct = as_obj(conic.get("transform").unwrap());
+    let want_c = css_conic_transform(200.0, 100.0, 100.0, 50.0, 45.0);
+    for (got, want) in [ct.float("m00"), ct.float("m01"), ct.float("m02"), ct.float("m10"), ct.float("m11"), ct.float("m12")].iter().zip(want_c) {
+        assert!(approx(*got, want), "conic transform {got:?} != {want:?}");
+    }
+    let rt = as_obj(radial.get("transform").unwrap());
+    let want_r = css_radial_transform(200.0, 100.0, 30.0, 20.0, 60.0, 25.0);
+    for (got, want) in [rt.float("m00"), rt.float("m01"), rt.float("m02"), rt.float("m10"), rt.float("m11"), rt.float("m12")].iter().zip(want_r) {
+        assert!(approx(*got, want), "radial transform {got:?} != {want:?}");
+    }
+    let rs = arr(radial.get("stops").unwrap());
+    assert_eq!(rs.len(), 3);
+    assert!(approx(as_obj(as_obj(&rs[0]).get("color").unwrap()).float("a"), 0.25), "stop alpha lives in color.a");
+    assert!(approx(as_obj(&rs[1]).float("position"), 0.6));
+    assert_eq!(arr(radial.get("authoredStops").unwrap()).len(), 3);
+    assert_eq!(arr(conic.get("authoredStops").unwrap()).len(), 3);
+    assert!(radial.get("interpolationColorSpace").is_some());
+    assert!(approx(radial.float("opacity"), 1.0));
 }

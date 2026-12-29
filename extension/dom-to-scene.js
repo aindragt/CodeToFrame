@@ -223,40 +223,159 @@ function gradientAngle(dir, width, height) {
   return null;
 }
 
-/**
- * One `linear-gradient(...)` layer -> `{ kind: "linear", angle, stops }` or null.
- *
- * Only plain linear gradients are converted; radial/conic/repeating gradients
- * and gradients with non-colour tokens are skipped rather than approximated.
- * Stop colours keep their alpha in an 8-digit hex (`#rrggbbaa`), which is how
- * Figma gradient stops carry transparency.
- */
-function parseLinearLayer(layer, width, height) {
-  if (!/^linear-gradient\(/i.test(layer)) return null;
-  const open = layer.indexOf("(");
-  if (!layer.endsWith(")")) return null;
-  const inner = layer.slice(open + 1, -1);
-  const parts = splitTopLevel(inner, ",");
-  if (parts.length < 2) return null;
+/** Split a computed gradient prelude on ` at ` into shape/size part and position part. */
+function splitAtPosition(text) {
+  const t = text.trim();
+  const m = /\s+at\s+/i.exec(t);
+  if (!m) return { before: t, after: null };
+  return { before: t.slice(0, m.index).trim(), after: t.slice(m.index + m[0].length).trim() };
+}
 
-  let angle = 180;
-  let stopParts = parts;
-  const first = parts[0].trim().toLowerCase();
-  if (first.startsWith("to ") || first.endsWith("deg")) {
-    const a = gradientAngle(first, width, height);
-    if (a === null) return null;
-    angle = a;
-    stopParts = parts.slice(1);
+/** CSS `<position>` tokens (1-2) -> `[x px, y px]` relative to a width x height box, or null. */
+function parsePosition(tokens, width, height) {
+  if (tokens.length === 0 || tokens.length > 2) return null;
+  const axis = (tok, basis, horizontal) => {
+    const t = tok.toLowerCase();
+    const kw = horizontal
+      ? { left: 0, center: 0.5, right: 1 }
+      : { top: 0, center: 0.5, bottom: 1 };
+    if (t in kw) return kw[t] * basis;
+    return parseLenPct(tok, basis);
+  };
+  const x = axis(tokens[0], width, true);
+  const y = tokens.length === 2 ? axis(tokens[1], height, false) : height / 2;
+  if (x === null || y === null) return null;
+  return [x, y];
+}
+
+/** `<length>` or `<percentage>` token -> px against `basis`, or null. */
+function parseLenPct(tok, basis) {
+  const m = /^(-?[\d.]+)(px|%)$/.exec(tok.trim().toLowerCase());
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n)) return null;
+  return m[2] === "%" ? (n / 100) * basis : n;
+}
+
+/** `<angle>` token (deg/grad/rad/turn, or a bare 0) -> degrees, or null. */
+function parseAngleDeg(tok) {
+  const m = /^(-?[\d.]+)(deg|grad|rad|turn)?$/.exec(tok.trim().toLowerCase());
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n)) return null;
+  switch (m[2]) {
+    case "grad":
+      return (n * 360) / 400;
+    case "rad":
+      return (n * 180) / Math.PI;
+    case "turn":
+      return n * 360;
+    default:
+      return n;
   }
+}
 
-  // CSS gradient line length for this box; px stop positions are measured from
-  // its start (before the centre projection).
-  const rad = (angle * Math.PI) / 180;
-  const lineLen = Math.max(
-    Math.abs(width * Math.sin(rad)) + Math.abs(height * Math.cos(rad)),
-    1e-3
-  );
+/**
+ * CSS radial ending shape -> `[rx, ry]` in px, or null if the prelude is not
+ * understood. `prelude` = `{ shape: "circle"|"ellipse", extent, explicit, center }`
+ * where `extent` is a keyword or "explicit" (radii already in `explicit`).
+ * Sizing rules follow CSS Images 3: closest/farthest side are measured along
+ * each axis from the centre; corner extents reuse the same side's aspect ratio
+ * and scale it so the ellipse passes through the closest/farthest corner.
+ */
+function radialRadii(prelude, width, height) {
+  const [cx, cy] = prelude.center;
+  if (prelude.extent === "explicit") return prelude.explicit;
+  const dl = cx, dr = width - cx, dt = cy, db = height - cy;
+  const corners = [
+    [dl, dt],
+    [dr, dt],
+    [dl, db],
+    [dr, db],
+  ];
+  if (prelude.shape === "circle") {
+    const dists = corners.map(([dx, dy]) => Math.hypot(dx, dy));
+    let r;
+    if (prelude.extent === "closest-side") r = Math.min(dl, dr, dt, db);
+    else if (prelude.extent === "farthest-side") r = Math.max(dl, dr, dt, db);
+    else if (prelude.extent === "closest-corner") r = Math.min(...dists);
+    else r = Math.max(...dists);
+    return [r, r];
+  }
+  const near = prelude.extent.startsWith("closest");
+  const rxSide = near ? Math.min(dl, dr) : Math.max(dl, dr);
+  const rySide = near ? Math.min(dt, db) : Math.max(dt, db);
+  if (prelude.extent.endsWith("side")) return [rxSide, rySide];
+  if (rxSide <= 1e-6 || rySide <= 1e-6) return [0, 0];
+  const factors = corners.map(([dx, dy]) => Math.hypot(dx / rxSide, dy / rySide));
+  const k = near ? Math.min(...factors) : Math.max(...factors);
+  return [rxSide * k, rySide * k];
+}
 
+/** Radial prelude (`circle closest-side at 20px 30px`, `50% 40% at ...`, ...) or null. */
+function parseRadialPrelude(text, width, height) {
+  const { before, after } = splitAtPosition(text);
+  const center = after === null ? [width / 2, height / 2] : parsePosition(words(after), width, height);
+  if (!center) return null;
+  let shape = null;
+  let extent = null;
+  const lengths = [];
+  for (const raw of words(before)) {
+    const t = raw.toLowerCase();
+    if (t === "circle" || t === "ellipse") shape = t;
+    else if (["closest-side", "closest-corner", "farthest-side", "farthest-corner"].includes(t)) extent = t;
+    else if (/^-?[\d.]+(px|%)$/.test(t)) lengths.push(t);
+    else return null; // colour interpolation method, calc(), ...: skip the layer
+  }
+  let explicit = null;
+  if (lengths.length === 1) {
+    if (lengths[0].endsWith("%") || shape === "ellipse") return null; // % circle / one-value ellipse invalid in computed CSS
+    const r = parseLenPct(lengths[0], width);
+    if (r === null) return null;
+    shape = "circle";
+    explicit = [r, r];
+  } else if (lengths.length === 2) {
+    const rx = parseLenPct(lengths[0], width);
+    const ry = parseLenPct(lengths[1], height);
+    if (rx === null || ry === null) return null;
+    shape = "ellipse";
+    explicit = [rx, ry];
+  } else if (lengths.length > 2) {
+    return null;
+  }
+  if (explicit) extent = "explicit";
+  return {
+    shape: shape || "ellipse",
+    extent: extent || "farthest-corner",
+    explicit,
+    center,
+  };
+}
+
+/** Conic prelude (`from 45deg at 25% 75%`) -> `{ fromDeg, center }` or null. */
+function parseConicPrelude(text, width, height) {
+  const { before, after } = splitAtPosition(text);
+  const center = after === null ? [width / 2, height / 2] : parsePosition(words(after), width, height);
+  if (!center) return null;
+  let fromDeg = 0;
+  const toks = words(before);
+  if (toks.length > 0) {
+    if (toks.length !== 2 || toks[0].toLowerCase() !== "from") return null; // interpolation method, ...: skip
+    const a = parseAngleDeg(toks[1]);
+    if (a === null) return null;
+    fromDeg = a;
+  }
+  return { fromDeg, center };
+}
+
+/**
+ * Colour stops of one gradient. `positionOf(token)` maps a single position
+ * token to gradient-space units (0..1 = the full gradient line) or null.
+ * Returns stops with CSS fix-up applied (first missing -> 0, last -> 1, gaps
+ * evenly spaced, positions clamped to be non-decreasing), or null when a stop
+ * cannot be read (e.g. a colour hint) so the caller skips the layer.
+ */
+function parseStops(stopParts, positionOf) {
   const raw = [];
   for (const part of stopParts) {
     const toks = words(part);
@@ -265,15 +384,9 @@ function parseLinearLayer(layer, width, height) {
     if (!c) return null; // colour hint or unsupported colour syntax: skip layer
     const positions = [];
     for (const tok of toks.slice(1)) {
-      if (tok.endsWith("%")) {
-        const n = parseFloat(tok);
-        if (Number.isFinite(n)) positions.push(n / 100);
-      } else if (tok.endsWith("px")) {
-        const n = parseFloat(tok);
-        if (Number.isFinite(n)) positions.push(n / lineLen);
-      } else {
-        return null;
-      }
+      const p = positionOf(tok);
+      if (p === null || !Number.isFinite(p)) return null;
+      positions.push(p);
     }
     const color = hexWithAlpha(c);
     if (positions.length === 0) raw.push({ color, position: null });
@@ -300,20 +413,240 @@ function parseLinearLayer(layer, width, height) {
     }
     i = j;
   }
+  // Fix-up step 3: a position before an earlier one becomes equal to it.
+  let prev = -Infinity;
+  for (const s of raw) {
+    if (s.position < prev) s.position = prev;
+    prev = s.position;
+  }
+  return raw;
+}
+
+/** Parse `#rrggbbaa` -> [r, g, b, a] 0..255 / 0..1, or null. */
+function hexRgba(hex) {
+  const m = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(hex);
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255, m[2] ? parseInt(m[2], 16) / 255 : 1];
+}
+
+/** Linear blend of two `#rrggbbaa` colours (premultiplied, like CSS gradients). */
+function mixHex(a, b, f) {
+  const ca = hexRgba(a);
+  const cb = hexRgba(b);
+  if (!ca || !cb) return a;
+  const w = Math.max(0, Math.min(1, f));
+  const alpha = ca[3] + (cb[3] - ca[3]) * w;
+  const ch = (k) => {
+    if (alpha < 1e-6) return 0;
+    return Math.round((ca[k] * ca[3] * (1 - w) + cb[k] * cb[3] * w) / alpha);
+  };
+  const hex2 = (v) => v.toString(16).padStart(2, "0");
+  return `#${hex2(ch(0))}${hex2(ch(1))}${hex2(ch(2))}${alpha >= 0.999 ? "" : hex2(Math.round(alpha * 255))}`;
+}
+
+/**
+ * Colour of a repeating stop pattern at position x, where the pattern spans
+ * `[stops[0].position, stops[last].position]` and repeats with that period.
+ */
+function patternColorAt(stops, x, p0, period) {
+  let t = x - p0;
+  t -= Math.floor(t / period) * period; // [0, period)
+  const target = p0 + t;
+  for (let i = 0; i < stops.length - 1; i++) {
+    const a = stops[i];
+    const b = stops[i + 1];
+    if (target >= a.position && target <= b.position) {
+      const span = b.position - a.position;
+      if (span < 1e-9) return b.color;
+      return mixHex(a.color, b.color, (target - a.position) / span);
+    }
+  }
+  return stops[stops.length - 1].color;
+}
+
+/**
+ * Expand a repeating gradient's pattern into plain stops covering 0..limit:
+ * every stop shifted by multiples of the period lands inside [0, limit], with
+ * explicit boundary stops (colour sampled from the pattern) so that the start
+ * and end colours are right. Positions are returned in 0..1 (divided by
+ * `limit`). Default limit 1 = the whole gradient line / ending shape:
+ *   - linear: 0..1 already spans the full gradient line;
+ *   - conic: 0..1 already spans the full turn;
+ *   - radial: the caller passes the farthest box corner's distance in ending-
+ *     shape radii, because CSS keeps repeating past the ending shape up to the
+ *     corners while Figma clamps beyond the last stop. The caller then scales
+ *     the radii by the same factor.
+ * Returns null when the period is zero or the pattern is too dense (more than
+ * `maxStops`), so the caller can skip the layer instead of emitting a huge
+ * paint.
+ */
+function repeatStops(stops, maxStops = 256, limit = 1) {
+  const p0 = stops[0].position;
+  const pn = stops[stops.length - 1].position;
+  const period = pn - p0;
+  if (!(period > 1e-6)) return null;
+  const out = [];
+  const k0 = Math.floor((0 - p0) / period) - 1;
+  for (let k = k0; ; k++) {
+    const base = k * period;
+    if (base + p0 > limit + 1e-6) break;
+    for (const s of stops) {
+      const p = base + s.position;
+      // A stop that closes the previous period lands on 0 and is immediately
+      // overridden by the first stop of this period at 0; skip that duplicate.
+      if (k < 0 && p <= 1e-6) continue;
+      if (p < -1e-6 || p > limit + 1e-6) continue;
+      const q = Math.min(limit, Math.max(0, p)) / limit;
+      out.push({ color: s.color, position: q });
+      if (out.length > maxStops) return null;
+    }
+  }
+  if (out.length === 0 || out.length > maxStops) return null;
+  if (out[0].position > 1e-4) out.unshift({ color: patternColorAt(stops, 0, p0, period), position: 0 });
+  if (out[out.length - 1].position < 1 - 1e-4) {
+    out.push({ color: patternColorAt(stops, limit, p0, period), position: 1 });
+  }
+  return out.map((s) => ({ color: s.color, position: Math.round(s.position * 10000) / 10000 }));
+}
+
+/** Non-repeating stops clamped into 0..1 (Figma stops cannot sit outside). */
+function clampStops(stops) {
   let prev = 0;
-  const stops = raw.map((s) => {
+  return stops.map((s) => {
     const p = Math.max(prev, Math.min(1, s.position));
     prev = p;
     return { color: s.color, position: Math.round(p * 10000) / 10000 };
   });
-  return { kind: "linear", angle: round2(angle), stops };
 }
 
-/** First `linear-gradient(...)` layer of computed `background-image`, or null. */
-function parseLinearGradient(value, width, height) {
-  if (!value || value === "none") return null;
-  const layer = splitTopLevel(value, ",").find((l) => /^linear-gradient\(/i.test(l));
-  return layer ? parseLinearLayer(layer, width, height) : null;
+/**
+ * One CSS gradient layer -> scene layer descriptor, or null when it cannot be
+ * represented exactly and is skipped rather than approximated:
+ *   linear-gradient()            -> { kind: "linear", angle, stops }
+ *   radial-gradient()            -> { kind: "radial", cx, cy, rx, ry, stops }
+ *   conic-gradient()             -> { kind: "conic", cx, cy, from, stops }
+ * Repeating variants expand to plain stops over 0..1. `cx/cy/rx/ry` are CSS
+ * pixels from the box's top-left corner; `angle`/`from` are CSS degrees
+ * (0 = up, clockwise). Colours are `#rrggbb[aa]`; positions are 0..1 of the
+ * gradient line (linear/radial) or of a full turn (conic). Gradients with
+ * colour hints, colour interpolation methods (`in oklab`), non-finite or
+ * degenerate sizes are skipped.
+ */
+function parseGradientLayer(layer, width, height) {
+  const m = /^(repeating-)?(linear|radial|conic)-gradient\(/i.exec(layer);
+  if (!m || !layer.endsWith(")")) return null;
+  const repeating = !!m[1];
+  const type = m[2].toLowerCase();
+  const inner = layer.slice(layer.indexOf("(") + 1, -1);
+  const parts = splitTopLevel(inner, ",");
+  if (parts.length < 2) return null;
+  const w = width > 0 ? width : 1;
+  const h = height > 0 ? height : 1;
+
+  if (type === "linear") {
+    let angle = 180;
+    let stopParts = parts;
+    const first = parts[0].trim().toLowerCase();
+    if (first.startsWith("to ") || first.endsWith("deg")) {
+      const a = gradientAngle(first, w, h);
+      if (a === null) return null;
+      angle = a;
+      stopParts = parts.slice(1);
+    }
+    const rad = (angle * Math.PI) / 180;
+    const lineLen = Math.max(Math.abs(w * Math.sin(rad)) + Math.abs(h * Math.cos(rad)), 1e-3);
+    const raw = parseStops(stopParts, (tok) => {
+      const mm = /^(-?[\d.]+)(px|%)$/.exec(tok.toLowerCase());
+      if (!mm) return null;
+      const n = Number(mm[1]);
+      return mm[2] === "%" ? n / 100 : n / lineLen;
+    });
+    if (!raw) return null;
+    const stops = repeating ? repeatStops(raw) : clampStops(raw);
+    if (!stops) return null;
+    return { kind: "linear", angle: round2(angle), stops };
+  }
+
+  const firstTok = words(parts[0])[0];
+  const hasPrelude = !(firstTok && parseColor(firstTok, true));
+  const stopParts = hasPrelude ? parts.slice(1) : parts;
+  if (stopParts.length < 2) return null;
+
+  if (type === "radial") {
+    const prelude = hasPrelude
+      ? parseRadialPrelude(parts[0], w, h)
+      : { shape: "ellipse", extent: "farthest-corner", explicit: null, center: [w / 2, h / 2] };
+    if (!prelude) return null;
+    const [rx, ry] = radialRadii(prelude, w, h);
+    if (!(rx > 1e-6) || !(ry > 1e-6)) return null;
+    const raw = parseStops(stopParts, (tok) => {
+      const mm = /^(-?[\d.]+)(px|%)$/.exec(tok.toLowerCase());
+      if (!mm) return null;
+      const n = Number(mm[1]);
+      return mm[2] === "%" ? n / 100 : n / rx;
+    });
+    if (!raw) return null;
+    let stops;
+    let outRx = rx;
+    let outRy = ry;
+    if (repeating) {
+      // CSS keeps tiling a repeating radial gradient past its ending shape up
+      // to the farthest box corner. Figma instead clamps (unpredictably, to
+      // the second-to-last stop when the last two share position 1.0), so the
+      // pattern is tiled up to that corner and the radii are scaled by the
+      // same factor: the old unit `limit` becomes 1.0.
+      const cx = prelude.center[0];
+      const cy = prelude.center[1];
+      const limit = Math.max(
+        1,
+        ...[
+          [0, 0],
+          [w, 0],
+          [0, h],
+          [w, h],
+        ].map(([x, y]) => Math.hypot((x - cx) / rx, (y - cy) / ry))
+      );
+      stops = repeatStops(raw, 256, limit);
+      if (!stops) return null;
+      outRx = rx * limit;
+      outRy = ry * limit;
+    } else {
+      stops = clampStops(raw);
+    }
+    if (!stops) return null;
+    return {
+      kind: "radial",
+      cx: round2(prelude.center[0]),
+      cy: round2(prelude.center[1]),
+      rx: round2(outRx),
+      ry: round2(outRy),
+      stops,
+    };
+  }
+
+  // conic-gradient(): stop positions are a fraction of one turn.
+  const prelude = hasPrelude ? parseConicPrelude(parts[0], w, h) : { fromDeg: 0, center: [w / 2, h / 2] };
+  if (!prelude) return null;
+  const raw = parseStops(stopParts, (tok) => {
+    const t = tok.toLowerCase();
+    if (t.endsWith("%")) {
+      const n = parseFloat(t);
+      return Number.isFinite(n) ? n / 100 : null;
+    }
+    const deg = parseAngleDeg(t);
+    return deg === null ? null : deg / 360;
+  });
+  if (!raw) return null;
+  const stops = repeating ? repeatStops(raw) : clampStops(raw);
+  if (!stops) return null;
+  return {
+    kind: "conic",
+    cx: round2(prelude.center[0]),
+    cy: round2(prelude.center[1]),
+    from: round2(prelude.fromDeg % 360),
+    stops,
+  };
 }
 
 /** `url("...")` layer -> the URL with CSS escapes removed, or null. */
@@ -352,9 +685,11 @@ function imageModeFor(size, repeat, width, height) {
  * Computed `background-image` (plus size/repeat lists) -> raw layers in CSS
  * order (first = topmost):
  *   { kind: "linear", angle, stops }
+ *   { kind: "radial", cx, cy, rx, ry, stops }
+ *   { kind: "conic", cx, cy, from, stops }
  *   { kind: "url", url, mode }
- * Unsupported layers (radial/conic/repeating gradients, image-set()) are
- * skipped rather than approximated.
+ * Unsupported layers (colour hints, `in oklab` interpolation, image-set(),
+ * gradients with degenerate sizes) are skipped rather than approximated.
  */
 function parseBackgroundLayers(style, width, height) {
   const value = style.backgroundImage;
@@ -365,11 +700,9 @@ function parseBackgroundLayers(style, width, height) {
   const out = [];
   for (let i = 0; i < layerTexts.length; i++) {
     const text = layerTexts[i];
-    // Colour hints inside a gradient are skipped by the linear parser; other
-    // gradient kinds are not represented yet.
-    const lin = parseLinearLayer(text, width, height);
-    if (lin) {
-      out.push(lin);
+    const grad = parseGradientLayer(text, width, height);
+    if (grad) {
+      out.push(grad);
       continue;
     }
     const url = parseUrlLayer(text);

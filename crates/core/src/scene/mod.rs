@@ -19,6 +19,8 @@ pub mod text;
 pub mod enum_values {
     pub const PAINT_SOLID: u32 = 0;
     pub const PAINT_GRADIENT_LINEAR: u32 = 1;
+    pub const PAINT_GRADIENT_RADIAL: u32 = 2;
+    pub const PAINT_GRADIENT_ANGULAR: u32 = 3;
     pub const PAINT_IMAGE: u32 = 5;
     pub const IMAGE_SCALE_STRETCH: u32 = 0;
     pub const IMAGE_SCALE_FIT: u32 = 1;
@@ -143,6 +145,25 @@ pub struct LinearGradient {
     pub stops: Vec<GradientStop>,
 }
 
+/// CSS `radial-gradient(...)`: centre and the ending shape's radii in CSS px,
+/// both already resolved against the box size (explicit sizes, closest/farthest
+/// side/corner keywords). A circle has `radii.0 == radii.1`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RadialGradient {
+    pub center: (f32, f32),
+    pub radii: (f32, f32),
+    pub stops: Vec<GradientStop>,
+}
+
+/// CSS `conic-gradient(from <angle> at ..., ...)`. `from_deg` follows CSS:
+/// 0 = up, positive angles turn clockwise. Stops sit at 0..1 of one turn.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConicGradient {
+    pub center: (f32, f32),
+    pub from_deg: f32,
+    pub stops: Vec<GradientStop>,
+}
+
 /// How an image is fitted into the box it fills (CSS `background-size` /
 /// `object-fit`), mapped onto Figma's `ImageScaleMode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +217,8 @@ pub struct ImageFill {
 #[derive(Debug, Clone, PartialEq)]
 pub enum BackgroundLayer {
     Linear(LinearGradient),
+    Radial(RadialGradient),
+    Conic(ConicGradient),
     Image(ImageFill),
 }
 
@@ -378,8 +401,57 @@ pub fn css_gradient_transform(width: f32, height: f32, angle_deg: f32) -> [f32; 
     [ux, uy, u0, vx, vy, v0]
 }
 
-fn linear_gradient_paint(width: f32, height: f32, g: &LinearGradient) -> Value {
-    let [m00, m01, m02, m10, m11, m12] = css_gradient_transform(width, height, g.angle_deg);
+/// CSS radial centre/radii + box size -> Figma `Paint.transform`.
+///
+/// Figma's radial gradient lives in gradient space as a circle of radius 0.5
+/// around (0.5, 0.5): stop 0 sits at the centre, stop 1 on that circle. The
+/// matrix maps normalized node space (x, y in 0..1 across the node) onto
+/// gradient space so the CSS ending ellipse (rx, ry around cx, cy) lands
+/// exactly on that circle; the identity matrix is therefore the centred
+/// ellipse touching all four sides (`rx = W/2`, `ry = H/2`), Figma's own
+/// default radial.
+pub fn css_radial_transform(
+    width: f32,
+    height: f32,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+) -> [f32; 6] {
+    let w = width.max(1e-3);
+    let h = height.max(1e-3);
+    let rx = rx.max(1e-3);
+    let ry = ry.max(1e-3);
+    let a = 0.5 * w / rx;
+    let d = 0.5 * h / ry;
+    let e = 0.5 - a * cx / w;
+    let f = 0.5 - d * cy / h;
+    [a, 0.0, e, 0.0, d, f]
+}
+
+/// CSS conic centre + `from` angle + box size -> Figma `Paint.transform`.
+///
+/// Figma's angular gradient (paint type `GRADIENT_ANGULAR`) lives in gradient
+/// space around (0.5, 0.5) and sweeps clockwise from east (+x). Rotating the
+/// pixel offset from the centre clockwise by `phi` makes the CSS `from` ray
+/// (0 = up, clockwise) land on gradient angle 0: `phi = 90 - from`.
+pub fn css_conic_transform(width: f32, height: f32, cx: f32, cy: f32, from_deg: f32) -> [f32; 6] {
+    let w = width.max(1e-3);
+    let h = height.max(1e-3);
+    let phi = (90.0 - from_deg).to_radians();
+    let (s, c) = phi.sin_cos();
+    // g - (0.5, 0.5) = R(phi) * (p_px - centre_px), p_px = (w * x, h * y).
+    let m00 = c * w;
+    let m01 = -s * h;
+    let m10 = s * w;
+    let m11 = c * h;
+    let m02 = 0.5 - m00 * cx / w - m01 * cy / h;
+    let m12 = 0.5 - m10 * cx / w - m11 * cy / h;
+    [m00, m01, m02, m10, m11, m12]
+}
+
+fn gradient_paint(paint_type: u32, m: [f32; 6], stops: &[GradientStop]) -> Value {
+    let [m00, m01, m02, m10, m11, m12] = m;
     let transform = Value::Object(
         Message::new()
             .with("m00", Value::Float(m00))
@@ -389,11 +461,11 @@ fn linear_gradient_paint(width: f32, height: f32, g: &LinearGradient) -> Value {
             .with("m11", Value::Float(m11))
             .with("m12", Value::Float(m12)),
     );
-    let mut stops = Vec::with_capacity(g.stops.len());
-    let mut authored_stops = Vec::with_capacity(g.stops.len());
-    for s in &g.stops {
+    let mut out_stops = Vec::with_capacity(stops.len());
+    let mut authored_stops = Vec::with_capacity(stops.len());
+    for s in stops {
         let pos = s.position.clamp(0.0, 1.0);
-        stops.push(Value::Object(
+        out_stops.push(Value::Object(
             Message::new()
                 .with("color", gradient_stop_color(s.color))
                 .with("position", Value::Float(pos)),
@@ -406,11 +478,11 @@ fn linear_gradient_paint(width: f32, height: f32, g: &LinearGradient) -> Value {
     }
     Value::Object(
         Message::new()
-            .with("type", Value::Enum(enum_values::PAINT_GRADIENT_LINEAR))
+            .with("type", Value::Enum(paint_type))
             .with("opacity", Value::Float(1.0))
             .with("visible", Value::Bool(true))
             .with("blendMode", Value::Enum(enum_values::BLEND_NORMAL))
-            .with("stops", Value::Array(stops))
+            .with("stops", Value::Array(out_stops))
             .with("transform", transform)
             .with("stopsVar", Value::Array(vec![]))
             .with(
@@ -422,6 +494,30 @@ fn linear_gradient_paint(width: f32, height: f32, g: &LinearGradient) -> Value {
                 Value::Enum(enum_values::INTERPOLATION_HUE_SHORTER),
             )
             .with("authoredStops", Value::Array(authored_stops)),
+    )
+}
+
+fn linear_gradient_paint(width: f32, height: f32, g: &LinearGradient) -> Value {
+    gradient_paint(
+        enum_values::PAINT_GRADIENT_LINEAR,
+        css_gradient_transform(width, height, g.angle_deg),
+        &g.stops,
+    )
+}
+
+fn radial_gradient_paint(width: f32, height: f32, g: &RadialGradient) -> Value {
+    gradient_paint(
+        enum_values::PAINT_GRADIENT_RADIAL,
+        css_radial_transform(width, height, g.center.0, g.center.1, g.radii.0, g.radii.1),
+        &g.stops,
+    )
+}
+
+fn conic_gradient_paint(width: f32, height: f32, g: &ConicGradient) -> Value {
+    gradient_paint(
+        enum_values::PAINT_GRADIENT_ANGULAR,
+        css_conic_transform(width, height, g.center.0, g.center.1, g.from_deg),
+        &g.stops,
     )
 }
 
@@ -763,6 +859,16 @@ impl Builder {
                 BackgroundLayer::Linear(g) => {
                     if g.stops.len() >= 2 {
                         paints.push(linear_gradient_paint(size.0, size.1, g));
+                    }
+                }
+                BackgroundLayer::Radial(g) => {
+                    if g.stops.len() >= 2 {
+                        paints.push(radial_gradient_paint(size.0, size.1, g));
+                    }
+                }
+                BackgroundLayer::Conic(g) => {
+                    if g.stops.len() >= 2 {
+                        paints.push(conic_gradient_paint(size.0, size.1, g));
                     }
                 }
                 BackgroundLayer::Image(img) => {

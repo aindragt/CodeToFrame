@@ -371,3 +371,86 @@ kalau pengguna memberi izin saat itu juga. Bersihkan hasil percobaan dengan
   subtree Page 1 = 3794, nodeChanges = 3799; dibanding snapshot posisi asli
   (`nodecount-after-remove.html`): 44 sama, 0 bergeser, 0 hilang/ekstra.
   Paste tidak menggeser frame user.
+
+## 2026-12-29 - Gradient radial, conic, dan repeating (`GRADIENT_RADIAL`, `GRADIENT_ANGULAR`, ekspansi stop)
+
+- Konverter (`extension/dom-to-scene.js`): `parseLinearLayer` diganti
+  `parseGradientLayer` generik untuk `linear|radial|conic-gradient()` dan
+  ketiga bentuk `repeating-*`. Prelude radial (bentuk, ukuran eksplisit `px/%`,
+  `closest|farthest-side|corner`, `at <position>`) di-resolve ke `rx/ry` px
+  mengikuti CSS Images 3; conic membaca `from <angle>` dan `at <position>`;
+  stop menerima `%`, `px`, dan sudut (`deg/grad/rad/turn`). Layer JSON:
+  `{kind:"radial",cx,cy,rx,ry,stops}` dan `{kind:"conic",cx,cy,from,stops}`.
+  Repeating diekspansi ke stop datar 0..1; untuk repeating radial pola
+  dilanjutkan sampai sudut kotak terjauh lalu `rx/ry` diskalakan dengan faktor
+  yang sama (lihat temuan di bawah). Colour hint (`red 10%, 30%, blue`) dan
+  `in oklab` tetap di-skip.
+- Engine (`crates/core/src/scene/mod.rs`, `wasm.rs`): `BackgroundLayer::Radial`
+  / `Conic`; `css_radial_transform(W,H,cx,cy,rx,ry)` =
+  `[0.5W/rx, 0, 0.5 - 0.5W·cx/W, 0, 0.5H/ry, 0.5 - 0.5H·cy/H]` (identity untuk
+  ellipse setengah kotak di tengah); `css_conic_transform` =
+  rotasi `phi = 90 - from` di sekitar pusat; paint `GRADIENT_RADIAL` (2) dan
+  `GRADIENT_ANGULAR` (3) memakai `gradient_paint` bersama (stops, transform,
+  authoredStops, interpolationColorSpace).
+- E2E (Chrome headed dpr 1.25, `--save-clip grad-clip.html`, payload final
+  58.116 B): fixture baru `.g-radial` (circle 40px di 30,20 pada kotak 120x80),
+  `.g-conic` (from 45deg, 4 stop, 96x96), `.g-rep` (repeating-linear 90deg
+  garis 10px/10px pada 120px). Payload: nodeChanges=38, gradient paint=7
+  (linear+radial+angular+repeat). Transform terverifikasi: radial
+  `[1.5,0,0.125,0,1.5,0.25]`, angular `[67.882, -67.882, 0.5, 67.882, 67.882,
+  -67.382]` (k = 96/√2), repeat-linear 25 stop dengan posisi 0, 1/12, 1/12,
+  1/6, ... 1.
+- Kalibrasi Figma Desktop (PBL, Page 1): Figma ditutup/dibuka ulang untuk
+  menambah plugin guard-ID sementara (PID 18948, HWND 394664, zoom awal 41%).
+  Payload probe 9 rect 120x120 (`grad-probe.html` dari `wasm-build-scene.mjs`,
+  `grad-probe-scene.json`): radial circle r60 di tengah, radial offset circle
+  r40 di (30,20), ellipse rx90 ry40, circle farthest-corner r127.28 di (30,30),
+  conic from 0deg kuadran, conic from 45deg di (36,84), repeating-linear
+  merah/biru 20px, repeating-radial circle closest-side (merah 0-15px, biru
+  15-30px), repeating-conic 30deg. Paste mendarat di body pada posisi
+  (5185,5307) dst. `Shift+0` -> zoom 100% (1 doc px = 1.25 px layar; kotak
+  120 doc px = 150 px layar di x 802/977/1152, y 304/479/654).
+- Copy-back (`canvas-grad2.html`, 3.840 nodeChanges termasuk 9 probe): Figma
+  MENYIMPAN transform persis seperti yang dikirim: G1 radial `[1,0,0,0,1,0]`,
+  G2 `[1.5,0,0.125,0,1.5,0.25]`, G3 `[0.6667,0,0.1667,0,1.5,-0.25]`,
+  G4 `[0.4714,0,0.3821,0,0.4714,0.3821]`, G5 angular `[0,-120,60.5,120,0,-59.5]`,
+  G6 `[84.8528,-84.8528,34.4411,84.8528,84.8528,-84.3528]`, G7 linear
+  `[1,0,0,0,1,0]` 12 stop, G8 radial `[0.7071,0,0.1464,0,0.7071,0.1464]` 12
+  stop, G9 angular 25 stop. Semua stop & authoredStops ikut tersimpan.
+- Pengukuran piksel `grad2-100-clean.png` (zoom 100%, `measure-grad.py`,
+  sampling rata-rata 3x3 di koordinat doc): 60/60 cek lulus (toleransi 28/255,
+  sudut keras 40/255):
+  - Radial: G1 pusat (250,0,5), r=30 (126,0,129)/(128,0,127) vs (128,0,128),
+    r=45 (61,0,193) vs (64,0,191), sudut clamp biru; G2 pusat (30,20)
+    (248,0,7), r=20 (124,0,131) & (129,0,126), r=40 (1,0,254) & (3,0,252),
+    luar clamp biru; G3 ellipse rx90 ry40: (105,60) (127,0,128), (60,80)
+    (129,0,126), (60,100) (3,0,252); G4 farthest-corner: pusat (253,0,2),
+    (75,75) 50% (128,0,128), (110,110) 89% (28,1,227), sudut (117.5,117.5)
+    (13,8,249).
+  - Conic: G5 from 0deg -> NE merah (255,0,0), SE hijau (1,255,1), SW biru
+    (0,0,255), NW kuning (255,255,0); G6 from 45deg di (36,84) -> E merah,
+    S hijau, W biru, N kuning (sesuai arah jarum jam dari utara).
+  - Repeating: G7 6 garis (255,0,0)/(0,0,255) bergantian; G9 12 sektor 30deg
+    merah/biru bergantian di 12 sudut uji.
+  - Temuan G8: pada paste pertama (stop sampai 1.0 dengan dua stop di 1.0)
+    Figma menampilkan BIRU di luar radius 1.0 (stop kedua-dari-terakhir),
+    bukan merah seperti clamp biasa, sehingga sudut kotak (r 75..84.85 doc px)
+    salah (merah vs CSS biru). Perbaikan: ekspansi repeating radial sampai
+    sudut terjauh (limit = √2 untuk circle closest-side di tengah) dan radius
+    dikali limit -> rx=ry=84.85, 12 stop (0, 0.1768, 0.1768, 0.3536, ... 1.0).
+    Probe ulang: (110,110) r70.7 merah (255,0,0), (115,115) r77.8 biru
+    (0,0,255), (118,118) r82 biru (12,12,254) -> cocok CSS.
+- Pembersihan: probe G1..G9 dihapus via plugin guard-ID
+  (`PROBE_CLEANUP removed=9 parent=body before=45 after=45`, posisi
+  G1@5185,5307 ... G9@5465,5587). Saat paste probe ditemukan bahwa clipboard
+  masih membawa format native Figma dari sesi sebelumnya (copy-back border),
+  sehingga Ctrl+V menyisipkan FRAME `body` (5472:2, 1020.8x1071.7, 32 node
+  termasuk Fixture Card 5472:3) di Page 1; node itu dihapus lewat guard-ID
+  kedua (`PROBE_CLEANUP removed=1 (desc 31) before=45 after=44`). Pelajaran:
+  kosongkan clipboard sebelum set payload (atau pakai paste yang men-deselect
+  dulu) supaya format native lama tidak ikut ter-paste.
+- Copy-back pasca-bersih (`canvas-grad-after2.html`): 44 direct children,
+  nodeChanges 3799; dibanding `nodecount-after-remove.html`: 44 sama, 0
+  bergeser, 0 hilang/ekstra. Figma ditutup, entri plugin `ctf-*` di
+  `%APPDATA%\Figma\settings.json` dibersihkan (26 entri, hanya manifest SP-01
+  dan SP-05). View terakhir 100%.

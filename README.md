@@ -31,7 +31,10 @@ and the Windows clipboard format. Everything runs locally.
 | Composite glyph `i` (signed `i8` byte args in TrueType composite glyphs) | fixed; dot sits over the stem in Figma (x 569..572 for both) |
 | Images (`<img>`, CSS `background-image: url(...)`): PNG/JPEG/WebP/GIF, `data:` URLs, SVG rasterised, `object-fit` / `background-size` (stretch/fit/cover/tile) | proven in Figma, measured (quadrant colours exact, `contain` letterbox bars `#eef0f4` exact, inline `data:` and SVG circle rendered; see `STATUS-PASTE.md`) |
 | Multi-layer `background-image` (linear gradient over image over solid fill, CSS layer order) | proven in Figma, measured (translucent white gradient over bitmap within 1.5/255; see `STATUS-PASTE.md`) |
-| Radial/conic/repeating gradients, colour hints | not yet |
+| CSS `radial-gradient(...)` (circle/ellipse, explicit lengths or %, closest/farthest side/corner, `at <position>`) | proven in Figma, measured (centre, 50% ring, edge and clamp samples within tolerance at 100% zoom; stored transform identical to the computed one; see `STATUS-PASTE.md`) |
+| CSS `conic-gradient(...)` (`from <angle>`, `at <position>`, quadrant/sector stops) | proven in Figma, measured (all four quadrants at `from 0deg` and `from 45deg at 30% 70%` match CSS orientation; stored `GRADIENT_ANGULAR` transform identical; see `STATUS-PASTE.md`) |
+| Repeating gradients (`repeating-linear/radial/conic-gradient`) | proven in Figma, measured (linear stripes, radial rings incl. corners past the ending shape, 12 conic sectors; see `STATUS-PASTE.md`) |
+| Colour hints inside gradients, `in oklab` and other colour interpolation methods | not yet (the converter skips the layer rather than approximates it) |
 
 "Proven" above means it was pasted into Figma Desktop and the node count was
 measured before and after — and, since a node-count PASS once hid a missing
@@ -162,12 +165,25 @@ what has not. Two rules that came out of getting the measurement wrong first:
 - `background-image` is emitted as a stack of paints over the solid background
   (if any), in CSS layer order (the first CSS layer ends up on top). Supported
   layers: `linear-gradient(...)` (directions `to right/bottom/...`, corner
-  directions, `<angle>deg`, any number of stops, per-stop alpha) and
-  `url(...)` bitmaps. The gradient `transform` is computed from the CSS angle
-  and the node's aspect ratio, and stop positions in `px` are converted to
-  fractions. Radial, conic and repeating gradients, colour hints inside a
-  gradient and other layer types (`image-set()`, `element()`) are skipped
-  rather than approximated.
+  directions, `<angle>deg`), `radial-gradient(...)` (circle/ellipse, explicit
+  `<length>`/`%` sizes, `closest|farthest-side|corner`, `at <position>`),
+  `conic-gradient(...)` (`from <angle>`, `at <position>`), the three
+  `repeating-*` forms, and `url(...)` bitmaps. Any number of stops, per-stop
+  alpha; `px`, `%` and angle units (`deg`/`grad`/`rad`/`turn`) are converted to
+  fractions. Radial layers become `GRADIENT_RADIAL` paints whose `transform`
+  maps the CSS ending ellipse (radii resolved against the box) onto Figma's
+  unit circle around (0.5, 0.5); conic layers become `GRADIENT_ANGULAR` paints
+  rotated so the CSS `from` ray (0 = up, clockwise) lands on gradient angle 0.
+  Measured in Figma Desktop at 100% zoom: 60/60 samples within tolerance of the
+  CSS colours (radial 50%/75%/edge/clamp points, farthest-corner through the
+  corner, conic quadrant colours and `at 30% 70%` centre). Repeating gradients
+  are expanded in the converter into flat stops over 0..1 (`authoredStops`
+  included); for `repeating-radial-gradient` the tiling continues to the
+  farthest box corner and the radii are scaled by the same factor, because CSS
+  keeps repeating past the ending shape while Figma clips beyond the last stop.
+  Colour hints inside a gradient, `in <colour-space>` interpolation methods and
+  other layer types (`image-set()`, `element()`) are skipped rather than
+  approximated.
 - `box-shadow` is emitted as Figma `DROP_SHADOW` / `INNER_SHADOW` effects:
   CSS `blur` maps to Figma `radius`, CSS `spread` to Figma `spread`, colour alpha
   to the effect colour. `border-radius` shadows use the node radius.

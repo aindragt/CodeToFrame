@@ -141,6 +141,10 @@ const PAGE = `<!doctype html>
   .b-dot { width: 96px; height: 48px; border: 3px dotted #1e6f50; }
   .b-sides { width: 96px; height: 48px; border: 2px solid #d64545; border-left-width: 6px; border-bottom: 0; }
   .b-double { width: 96px; height: 48px; background: #f0f0f0; border: 4px double #111111; }
+  .grads { display: flex; gap: 12px; margin-top: 14px; align-items: flex-start; }
+  .g-radial { width: 120px; height: 80px; background-image: radial-gradient(circle 40px at 30px 20px, #ff0000 0%, #0000ff 100%); }
+  .g-conic { width: 96px; height: 96px; background-image: conic-gradient(from 45deg at 50% 50%, #ff0000 0deg, #00ff00 120deg, #0000ff 240deg, #ff0000 360deg); }
+  .g-rep { width: 120px; height: 40px; background-image: repeating-linear-gradient(90deg, #ff0000 0px, #ff0000 10px, #0000ff 10px, #0000ff 20px); }
 </style></head>
 <body>
   <div class="card" id="card" data-name="Fixture Card">
@@ -169,6 +173,11 @@ const PAGE = `<!doctype html>
       <div class="b-dot" data-name="Border Dotted"></div>
       <div class="b-sides" data-name="Border Sides"></div>
       <div class="b-double" data-name="Border Double"></div>
+    </div>
+    <div class="grads">
+      <div class="g-radial" data-name="Grad Radial"></div>
+      <div class="g-conic" data-name="Grad Conic"></div>
+      <div class="g-rep" data-name="Grad Repeat"></div>
     </div>
   </div>
 </body></html>`;
@@ -509,6 +518,64 @@ function assertPayloadFeatures(label, msg, borderComputed) {
       Math.abs((ffx[0].color?.a ?? 1) - 0.3) > 0.01) {
     throw new Error(label + ": gradient frame shadow wrong: " + JSON.stringify(ffx));
   }
+  // Radial, conic and repeating gradients: paint types + transforms from the
+  // CSS geometry (circle 40px at 30,20 in a 120x80 box; conic from 45deg at the
+  // centre of a 96x96 box; repeating 90deg stripes 10px/10px across 120px).
+  const gradPaintOf = (name, type) => {
+    const n = nodeByName(name);
+    return n && (n.fillPaints || []).find((p) => p.type === type);
+  };
+  const close = (a, b, eps = 1e-3) => Math.abs(a - b) <= eps;
+  const rp = gradPaintOf("Grad Radial", "GRADIENT_RADIAL");
+  if (!rp || rp.stops?.length !== 2) {
+    throw new Error(label + ": Grad Radial missing GRADIENT_RADIAL paint: " + JSON.stringify(nodeByName("Grad Radial")?.fillPaints));
+  }
+  {
+    const t = rp.transform;
+    if (!close(t.m00, 1.5) || !close(t.m01, 0) || !close(t.m02, 0.125) ||
+        !close(t.m10, 0) || !close(t.m11, 1) || !close(t.m12, 0.25)) {
+      throw new Error(label + ": Grad Radial transform wrong: " + JSON.stringify(t));
+    }
+    const s = rp.stops;
+    if (!close(s[0].position, 0) || !close(s[1].position, 1) ||
+        !close(s[0].color.r, 1) || !close(s[1].color.b, 1) || !close(s[0].color.b, 0)) {
+      throw new Error(label + ": Grad Radial stops wrong: " + JSON.stringify(s));
+    }
+  }
+  const cp = gradPaintOf("Grad Conic", "GRADIENT_ANGULAR");
+  if (!cp || cp.stops?.length !== 4) {
+    throw new Error(label + ": Grad Conic missing GRADIENT_ANGULAR paint: " + JSON.stringify(nodeByName("Grad Conic")?.fillPaints));
+  }
+  {
+    const t = cp.transform;
+    const k = 96 * Math.SQRT1_2;
+    if (!close(t.m00, k) || !close(t.m01, -k) || !close(t.m02, 0.5) ||
+        !close(t.m10, k) || !close(t.m11, k) || !close(t.m12, 0.5 - k)) {
+      throw new Error(label + ": Grad Conic transform wrong: " + JSON.stringify(t));
+    }
+    const pos = cp.stops.map((s) => s.position);
+    if (!close(pos[0], 0) || !close(pos[1], 1 / 3, 2e-3) || !close(pos[2], 2 / 3, 2e-3) || !close(pos[3], 1)) {
+      throw new Error(label + ": Grad Conic stop positions wrong: " + JSON.stringify(pos));
+    }
+    if (!close(cp.stops[1].color.g, 1) || !close(cp.stops[2].color.b, 1)) {
+      throw new Error(label + ": Grad Conic stop colours wrong: " + JSON.stringify(cp.stops.map((s) => s.color)));
+    }
+  }
+  const lp = gradPaintOf("Grad Repeat", "GRADIENT_LINEAR");
+  if (!lp || lp.stops?.length !== 25) {
+    throw new Error(label + ": Grad Repeat should expand to 25 stops, got " + JSON.stringify(lp?.stops?.map((s) => s.position)));
+  }
+  {
+    const pos = lp.stops.map((s) => s.position);
+    const ok = pos.every((p, i) => i === 0 || p >= pos[i - 1] - 1e-9) && close(pos[0], 0) && close(pos[24], 1) &&
+      close(pos[1], 1 / 12, 2e-3) && close(pos[2], 1 / 12, 2e-3) && close(pos[3], 1 / 6, 2e-3);
+    const alt = lp.stops.every((s, i) => close(s.color.r, i % 4 < 2 ? 1 : 0) && close(s.color.b, i % 4 < 2 ? 0 : 1));
+    const t = lp.transform;
+    if (!ok || !alt || !close(t.m00, 1) || !close(t.m11, 1)) {
+      throw new Error(label + ": Grad Repeat stops/transform wrong: " + JSON.stringify({ pos, t }));
+    }
+  }
+
   // Images: IMAGE paints carry SHA-1 hash + dataBlob index; the blob holds the
   // exact image file bytes whose SHA-1 equals the hash (Figma's image key).
   const imagePaints = [];

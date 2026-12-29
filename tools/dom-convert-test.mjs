@@ -51,6 +51,15 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
   <div id="gradcorner" style="width: 200px; height: 100px; background-image: linear-gradient(to bottom right, red, blue 75%, green);"></div>
   <div id="graddefault" style="width: 100px; height: 50px; background-image: linear-gradient(to bottom, red 0%, blue 100%);"></div>
   <div id="radial" style="width: 100px; height: 40px; background-image: radial-gradient(red, blue);"></div>
+  <div id="radialoff" style="width: 200px; height: 100px; background-image: radial-gradient(circle 40px at 30px 20px, red, blue 100%);"></div>
+  <div id="radialell" style="width: 200px; height: 100px; background-image: radial-gradient(closest-side at 20px 30px, red, yellow 50%, green);"></div>
+  <div id="radialcorner" style="width: 200px; height: 100px; background-image: radial-gradient(circle closest-corner at 30px 20px, red, blue);"></div>
+  <div id="conic" style="width: 120px; height: 120px; background-image: conic-gradient(from 45deg at 25% 75%, red 0deg, blue 90deg, green);"></div>
+  <div id="replinear" style="width: 200px; height: 20px; background-image: repeating-linear-gradient(45deg, red 0 10px, blue 10px 20px);"></div>
+  <div id="repradial" style="width: 100px; height: 100px; background-image: repeating-radial-gradient(circle closest-side at 50px 50px, red 0 10px, blue 10px 20px);"></div>
+  <div id="hint" style="width: 100px; height: 40px; background-image: linear-gradient(red 10%, 30%, blue 90%);"></div>
+  <div id="oklab" style="width: 100px; height: 40px; background-image: radial-gradient(in oklab, red, blue);"></div>
+  <div id="gradmulti" style="width: 100px; height: 40px; background-image: radial-gradient(circle at 20% 20%, red, blue), conic-gradient(from 90deg, red, blue), linear-gradient(red, blue);"></div>
   <div id="imgs">
     <img id="img1" src="/pixel.png" style="width: 40px; height: 30px; object-fit: contain;">
     <img id="img2" src="/pixel.png" style="width: 40px; height: 30px;">
@@ -170,6 +179,15 @@ try {
       gradcorner: grab("#gradcorner"),
       graddefault: grab("#graddefault"),
       radial: grab("#radial"),
+      radialoff: grab("#radialoff"),
+      radialell: grab("#radialell"),
+      radialcorner: grab("#radialcorner"),
+      conic: grab("#conic"),
+      replinear: grab("#replinear"),
+      repradial: grab("#repradial"),
+      hint: grab("#hint"),
+      oklab: grab("#oklab"),
+      gradmulti: grab("#gradmulti"),
       imgs: imgs.scene,
       imgStats: imgs.stats,
       sha1abc: win.CodeToFrame.sha1Hex(new TextEncoder().encode("abc")),
@@ -265,8 +283,70 @@ try {
   assert(gd0 && gd0.kind === "linear" && gd0.angle === 180 && gd0.stops.length === 2,
     `default-direction gradient: ${JSON.stringify(gd.layers)}`);
 
+  // radial-gradient(red, blue) on 100x40: default ellipse farthest-corner at
+  // the centre -> radii 50*sqrt(2) x 20*sqrt(2).
+  const near = (a, b, eps = 0.02) => Math.abs(a - b) <= eps;
   const radial = results.radial.elements[0].frame;
-  assert(!radial.layers && !radial.shadows, `radial gradient must still be skipped, got ${JSON.stringify(radial)}`);
+  const r0 = radial.layers && radial.layers[0];
+  assert(r0 && r0.kind === "radial" && r0.cx === 50 && r0.cy === 20, `radial default centre: ${JSON.stringify(radial.layers)}`);
+  assert(near(r0.rx, 70.71) && near(r0.ry, 28.28), `radial default farthest-corner radii: ${JSON.stringify(r0)}`);
+  assert(r0.stops.length === 2 && r0.stops[0].color === "#ff0000" && r0.stops[1].color === "#0000ff" &&
+    r0.stops[0].position === 0 && r0.stops[1].position === 1, `radial stops: ${JSON.stringify(r0.stops)}`);
+
+  const ro = results.radialoff.elements[0].frame.layers[0];
+  assert(ro.kind === "radial" && ro.cx === 30 && ro.cy === 20 && ro.rx === 40 && ro.ry === 40,
+    `explicit circle radius + position: ${JSON.stringify(ro)}`);
+
+  const re = results.radialell.elements[0].frame.layers[0];
+  assert(re.kind === "radial" && re.cx === 20 && re.cy === 30 && re.rx === 20 && re.ry === 30,
+    `ellipse closest-side radii per axis: ${JSON.stringify(re)}`);
+  assert(re.stops.length === 3 && re.stops[1].color === "#ffff00" && re.stops[1].position === 0.5 && re.stops[2].position === 1,
+    `ellipse stops: ${JSON.stringify(re.stops)}`);
+
+  const rc = results.radialcorner.elements[0].frame.layers[0];
+  assert(rc.kind === "radial" && near(rc.rx, Math.hypot(30, 20)) && near(rc.ry, Math.hypot(30, 20)),
+    `circle closest-corner radius: ${JSON.stringify(rc)}`);
+
+  const conic = results.conic.elements[0].frame.layers[0];
+  assert(conic.kind === "conic" && conic.cx === 30 && conic.cy === 90 && conic.from === 45,
+    `conic prelude: ${JSON.stringify(conic)}`);
+  assert(conic.stops.length === 3 && conic.stops[0].color === "#ff0000" && conic.stops[0].position === 0 &&
+    conic.stops[1].color === "#0000ff" && near(conic.stops[1].position, 0.25) && conic.stops[2].color === "#008000" &&
+    conic.stops[2].position === 1, `conic stops in turns: ${JSON.stringify(conic.stops)}`);
+
+  // Repeating gradients expand their pattern across the box (0..1) with
+  // explicit boundary stops; the pattern here is 0.4 of the radius. A
+  // repeating radial keeps tiling to the farthest corner (sqrt(2) radii for a
+  // centred circle closest-side), so the radii are scaled by sqrt(2) -> 70.71
+  // and 16 stops cover the whole box; the last (corner, 0.9899..1.0) is blue.
+  const rr = results.repradial.elements[0].frame.layers[0];
+  assert(rr.kind === "radial" && rr.rx === 70.71 && rr.ry === 70.71, `repeating radial shape: ${JSON.stringify(rr)}`);
+  const rrPos = rr.stops.map((s) => s.position).join(",");
+  assert(rrPos === "0,0.1414,0.1414,0.2828,0.2828,0.4243,0.4243,0.5657,0.5657,0.7071,0.7071,0.8485,0.8485,0.9899,0.9899,1",
+    `repeating radial stops (hard stops kept twice): ${rrPos}`);
+  assert(rr.stops.length === 16 && rr.stops[0].color === "#ff0000" && rr.stops[1].color === "#ff0000" &&
+    rr.stops[2].color === "#0000ff" && rr.stops[4].color === "#ff0000" && rr.stops[14].color === "#0000ff" &&
+    rr.stops[15].color === "#0000ff", `repeating radial colours: ${JSON.stringify(rr.stops)}`);
+
+  const rl = results.replinear.elements[0].frame.layers[0];
+  assert(rl.kind === "linear" && rl.angle === 45, `repeating linear angle: ${JSON.stringify(rl)}`);
+  const rlPos = rl.stops.map((s) => s.position);
+  assert(rl.stops.length >= 28 && rlPos[0] === 0 && rlPos[rlPos.length - 1] === 1 &&
+    rlPos.every((p, i) => p >= 0 && p <= 1 && (i === 0 || p >= rlPos[i - 1])),
+    `repeating linear stops must cover 0..1 in order: ${JSON.stringify(rl.stops.slice(0, 6))}...${rlPos.length}`);
+  assert(rl.stops.some((s) => s.color === "#ff0000") && rl.stops.some((s) => s.color === "#0000ff"),
+    `repeating linear must alternate both colours: ${JSON.stringify(rl.stops.slice(0, 6))}`);
+
+  // Colour hints and colour interpolation methods are skipped, not approximated.
+  const hint = results.hint.elements[0].frame;
+  assert(!hint.layers, `colour hint gradient must be skipped: ${JSON.stringify(hint.layers)}`);
+  const oklab = results.oklab.elements[0].frame;
+  assert(!oklab.layers, `in oklab gradient must be skipped: ${JSON.stringify(oklab.layers)}`);
+
+  // Multiple gradients in one background-image keep CSS order (first = topmost).
+  const gm = results.gradmulti.elements[0].frame;
+  const gmKinds = (gm.layers || []).map((l) => l.kind).join(",");
+  assert(gmKinds === "radial,conic,linear", `multi gradient layers: ${gmKinds}`);
 
   // Images: SHA-1 hashing matches the known "abc" vector; <img> and CSS url()
   // layers resolve to image layers carrying the hash + intrinsic size, and the

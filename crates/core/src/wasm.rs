@@ -21,8 +21,8 @@ use std::alloc::{alloc, dealloc, Layout};
 
 use crate::scene::text::TextSpec;
 use crate::{
-    BackgroundLayer, Element, Frame, GradientStop, ImageFill, ImageScaleMode, LinearGradient, Rect,
-    Rgba, Scene, Shadow, Templates,
+    BackgroundLayer, ConicGradient, Element, Frame, GradientStop, ImageFill, ImageScaleMode,
+    LinearGradient, RadialGradient, Rect, Rgba, Scene, Shadow, Templates,
 };
 
 /// Build a Figma clipboard document from a scene description in JSON.
@@ -419,9 +419,12 @@ fn border_field(v: &serde_json::Value) -> crate::Result<Option<crate::scene::Bor
     Ok(if border.has_any() { Some(border) } else { None })
 }
 
-/// `layers: [ { kind: "linear", angle, stops } | { kind: "image", hash, width,
-/// height, mode } ]` in CSS order (first = topmost). The older single
-/// `gradient: { angle, stops }` field is still accepted when `layers` is absent.
+/// `layers: [ { kind: "linear", angle, stops } | { kind: "radial", cx, cy, rx,
+/// ry, stops } | { kind: "conic", cx, cy, from, stops } | { kind: "image", hash,
+/// width, height, mode } ]` in CSS order (first = topmost). `cx/cy/rx/ry` are
+/// CSS px from the box's top-left corner; `from` is CSS degrees. The older
+/// single `gradient: { angle, stops }` field is still accepted when `layers` is
+/// absent. Layers with unknown kinds or fewer than two stops are ignored.
 fn backgrounds_field(v: &serde_json::Value) -> crate::Result<Vec<BackgroundLayer>> {
     let mut out = Vec::new();
     if let Some(arr) = v.get("layers").and_then(|l| l.as_array()) {
@@ -430,6 +433,16 @@ fn backgrounds_field(v: &serde_json::Value) -> crate::Result<Vec<BackgroundLayer
                 Some("linear") => {
                     if let Some(g) = linear_gradient_from(layer)? {
                         out.push(BackgroundLayer::Linear(g));
+                    }
+                }
+                Some("radial") => {
+                    if let Some(g) = radial_gradient_from(layer)? {
+                        out.push(BackgroundLayer::Radial(g));
+                    }
+                }
+                Some("conic") => {
+                    if let Some(g) = conic_gradient_from(layer)? {
+                        out.push(BackgroundLayer::Conic(g));
                     }
                 }
                 Some("image") => {
@@ -450,10 +463,8 @@ fn backgrounds_field(v: &serde_json::Value) -> crate::Result<Vec<BackgroundLayer
     Ok(out)
 }
 
-/// `{ angle: <deg>, stops: [{ color: "#rrggbb[aa]", position: 0..1 }] }`.
-/// Fewer than two stops cannot form a gradient, so the layer is ignored then.
-fn linear_gradient_from(g: &serde_json::Value) -> crate::Result<Option<LinearGradient>> {
-    let angle_deg = num_field(g, "angle", 180.0);
+/// Shared stop list: `stops: [{ color: "#rrggbb[aa]", position: 0..1 }]`.
+fn gradient_stops_from(g: &serde_json::Value) -> crate::Result<Vec<GradientStop>> {
     let mut stops = Vec::new();
     if let Some(arr) = g.get("stops").and_then(|s| s.as_array()) {
         for s in arr {
@@ -465,10 +476,49 @@ fn linear_gradient_from(g: &serde_json::Value) -> crate::Result<Option<LinearGra
             }
         }
     }
+    Ok(stops)
+}
+
+/// `{ angle: <deg>, stops: [...] }`. Fewer than two stops cannot form a
+/// gradient, so the layer is ignored then.
+fn linear_gradient_from(g: &serde_json::Value) -> crate::Result<Option<LinearGradient>> {
+    let angle_deg = num_field(g, "angle", 180.0);
+    let stops = gradient_stops_from(g)?;
     if stops.len() < 2 {
         return Ok(None);
     }
     Ok(Some(LinearGradient { angle_deg, stops }))
+}
+
+/// `{ cx, cy, rx, ry, stops: [...] }` in CSS px. A zero or negative radius is
+/// degenerate and ignored (the converter skips such layers already).
+fn radial_gradient_from(g: &serde_json::Value) -> crate::Result<Option<RadialGradient>> {
+    let rx = num_field(g, "rx", 0.0);
+    let ry = num_field(g, "ry", 0.0);
+    let stops = gradient_stops_from(g)?;
+    if stops.len() < 2 || !(rx > 0.0) || !(ry > 0.0) {
+        return Ok(None);
+    }
+    Ok(Some(RadialGradient {
+        center: (num_field(g, "cx", 0.0), num_field(g, "cy", 0.0)),
+        radii: (rx, ry),
+        stops,
+    }))
+}
+
+/// `{ cx, cy, from: <deg>, stops: [...] }`; `from` is CSS degrees (0 = up,
+/// clockwise). Fewer than two stops is ignored.
+fn conic_gradient_from(g: &serde_json::Value) -> crate::Result<Option<ConicGradient>> {
+    let from_deg = num_field(g, "from", 0.0);
+    let stops = gradient_stops_from(g)?;
+    if stops.len() < 2 {
+        return Ok(None);
+    }
+    Ok(Some(ConicGradient {
+        center: (num_field(g, "cx", 0.0), num_field(g, "cy", 0.0)),
+        from_deg,
+        stops,
+    }))
 }
 
 /// `{ kind: "image", hash: "<sha1 hex>", width, height, mode }`.
@@ -717,5 +767,57 @@ mod tests {
         let s = find("S");
         assert!(s.get("dashPattern").is_none(), "no borderStyle means solid");
         assert!(s.get("strokeCap").is_none());
+    }
+
+    #[test]
+    fn json_radial_and_conic_layers_become_gradient_paints() {
+        let json = r##"{
+          "elements": [
+            { "rect": { "name": "G", "width": 200, "height": 100, "fill": "#ffffff",
+                        "layers": [
+                          { "kind": "radial", "cx": 30, "cy": 20, "rx": 60, "ry": 25,
+                            "stops": [ { "color": "#ff0000", "position": 0 }, { "color": "#0000ff", "position": 1 } ] },
+                          { "kind": "conic", "cx": 100, "cy": 50, "from": 45,
+                            "stops": [ { "color": "#00ff00", "position": 0 }, { "color": "#0000ff", "position": 0.5 },
+                                       { "color": "#ff0000", "position": 1 } ] },
+                          { "kind": "radial", "cx": 0, "cy": 0, "rx": 0, "ry": 10,
+                            "stops": [ { "color": "#000000", "position": 0 }, { "color": "#ffffff", "position": 1 } ] },
+                          { "kind": "conic", "cx": 0, "cy": 0, "from": 0,
+                            "stops": [ { "color": "#000000", "position": 0 } ] },
+                          { "kind": "radial", "cx": 0, "cy": 0, "stops": [
+                              { "color": "#000000", "position": 0 }, { "color": "#ffffff", "position": 1 } ] }
+                        ] } }
+          ]
+        }"##;
+        let html = build_from_json(json).expect("radial + conic scene must build");
+        let raw = crate::extract_from_cf_html(&html).expect("payload");
+        let payload = crate::Payload::decode(&raw).expect("decode payload");
+        let codec = crate::Codec::new(&payload.schema);
+        let msg = codec
+            .decode_by_name("Message", &payload.message_bytes().unwrap())
+            .expect("decode message");
+        let g = msg
+            .array("nodeChanges")
+            .unwrap()
+            .iter()
+            .filter_map(|n| n.as_message())
+            .find(|n| n.text("name") == Some("G"))
+            .unwrap();
+        let fp = g.array("fillPaints").unwrap();
+        // solid + conic + radial; zero-radius radial and one-stop conic are dropped.
+        assert_eq!(fp.len(), 3, "solid, conic, radial expected");
+        assert_eq!(fp[0].as_message().unwrap().get("type"), Some(&Value::Enum(0)));
+        let conic = fp[1].as_message().unwrap();
+        assert_eq!(conic.get("type"), Some(&Value::Enum(3)), "GRADIENT_ANGULAR");
+        assert_eq!(conic.array("stops").unwrap().len(), 3);
+        assert!(conic.get("transform").unwrap().as_message().is_some());
+        assert!(conic.get("authoredStops").is_some());
+        let radial = fp[2].as_message().unwrap();
+        assert_eq!(radial.get("type"), Some(&Value::Enum(2)), "GRADIENT_RADIAL");
+        let t = radial.sub("transform").unwrap();
+        let want = crate::scene::css_radial_transform(200.0, 100.0, 30.0, 20.0, 60.0, 25.0);
+        for (key, w) in ["m00", "m01", "m02", "m10", "m11", "m12"].iter().zip(want) {
+            assert_eq!(t.float(key), Some(w).filter(|w: &f32| w.is_finite()));
+        }
     }
 }
