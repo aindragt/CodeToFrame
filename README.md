@@ -187,7 +187,7 @@ and the popup button, and decodes the resulting clipboard payload. See
   usage rules
 - [spikes/clipboard-dump/STATUS-PASTE.md](spikes/clipboard-dump/STATUS-PASTE.md)
   — raw proof log from Figma Desktop
-- [docs/releases/v0.3.0.md](docs/releases/v0.3.0.md) — release notes
+- [docs/releases/v0.3.1.md](docs/releases/v0.3.1.md) — release notes
 
 ## License
 
