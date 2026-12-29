@@ -67,6 +67,105 @@ pub struct TrueType {
     index_to_loc_format: i16,
     cmap_sub: usize,
     cmap_format: u16,
+    /// Kerning lookups from the `kern` OpenType feature, in feature order.
+    /// Each lookup holds its PairPos subtables in order; the first matching
+    /// subtable of a lookup is applied, and every lookup contributes.
+    gpos_kern: Vec<Vec<GposPairSub>>,
+}
+
+/// A PairPos subtable of `GPOS` (lookup type 2, directly or through a type 9
+/// extension wrapper), pointing at its absolute offset in the font data.
+#[derive(Debug, Clone, Copy)]
+struct GposPairSub {
+    at: usize,
+    /// 1 = individual pairs, 2 = class matrix.
+    format: u16,
+}
+
+/// Read the XAdvance field of a ValueRecord, which depends on which earlier
+/// fields the subtable's `valueFormat` declares.
+fn x_advance_at(d: &[u8], rec: usize, value_format: u16) -> Option<i16> {
+    if value_format & 0x0004 == 0 {
+        return Some(0);
+    }
+    let words = (value_format & 0x0001 != 0) as usize + (value_format & 0x0002 != 0) as usize;
+    i16_at(d, rec + words * 2).ok()
+}
+
+/// Collect the PairPos subtables of every lookup referenced by a `kern`
+/// feature in `GPOS` (lookup order as listed by the feature). Extension
+/// lookups (type 9) are unwrapped to their real subtable. Offsets that do not
+/// fit the data end the scan quietly: a damaged GPOS just means no kerning.
+fn parse_gpos_kern(data: &[u8], gpos: usize) -> Vec<Vec<GposPairSub>> {
+    let read = || -> Option<Vec<Vec<GposPairSub>>> {
+        if u32_at(data, gpos).ok()? >> 16 != 1 {
+            return None;
+        }
+        let feature_list = gpos.checked_add(u16_at(data, gpos + 6).ok()? as usize)?;
+        let lookup_list = gpos.checked_add(u16_at(data, gpos + 8).ok()? as usize)?;
+        let feature_count = u16_at(data, feature_list).ok()? as usize;
+        let mut wanted: Vec<usize> = Vec::new();
+        for i in 0..feature_count {
+            let rec = feature_list + 2 + i * 6;
+            if data.get(rec..rec + 4)? != b"kern" {
+                continue;
+            }
+            let feat = feature_list.checked_add(u16_at(data, rec + 4).ok()? as usize)?;
+            let count = u16_at(data, feat + 2).ok()? as usize;
+            for k in 0..count {
+                let idx = u16_at(data, feat + 4 + k * 2).ok()? as usize;
+                if !wanted.contains(&idx) {
+                    wanted.push(idx);
+                }
+            }
+        }
+        let lookup_count = u16_at(data, lookup_list).ok()? as usize;
+        let mut out = Vec::new();
+        for idx in wanted {
+            if idx >= lookup_count {
+                continue;
+            }
+            let lookup = lookup_list.checked_add(u16_at(data, lookup_list + 2 + idx * 2).ok()? as usize)?;
+            let lookup_type = u16_at(data, lookup).ok()?;
+            let sub_count = u16_at(data, lookup + 4).ok()? as usize;
+            let mut subs = Vec::new();
+            for s in 0..sub_count {
+                let Ok(rel) = u16_at(data, lookup + 6 + s * 2) else {
+                    break;
+                };
+                let Some(mut sub) = lookup.checked_add(rel as usize) else {
+                    break;
+                };
+                let mut kind = lookup_type;
+                while kind == 9 {
+                    let Ok(ext_kind) = u16_at(data, sub + 2) else { break };
+                    let Ok(ext_off) = u32_at(data, sub + 4) else { break };
+                    let Some(real) = sub.checked_add(ext_off as usize) else { break };
+                    sub = real;
+                    kind = ext_kind;
+                }
+                if kind != 2 {
+                    continue;
+                }
+                let Ok(format) = u16_at(data, sub) else { continue };
+                if format != 1 && format != 2 {
+                    continue;
+                }
+                // Coverage must be readable, otherwise the subtable is junk.
+                let Ok(cov_rel) = u16_at(data, sub + 2) else { continue };
+                let Some(cov) = sub.checked_add(cov_rel as usize) else { continue };
+                if cov.checked_add(4).map_or(true, |end| end > data.len()) {
+                    continue;
+                }
+                subs.push(GposPairSub { at: sub, format });
+            }
+            if !subs.is_empty() {
+                out.push(subs);
+            }
+        }
+        Some(out)
+    };
+    read().unwrap_or_default()
 }
 
 impl TrueType {
@@ -169,6 +268,11 @@ impl TrueType {
             }
         };
 
+        let gpos_kern = match find("GPOS") {
+            Some(t) => parse_gpos_kern(&data, t.offset),
+            None => Vec::new(),
+        };
+
         Ok(TrueType {
             data,
             tables,
@@ -181,6 +285,7 @@ impl TrueType {
             index_to_loc_format,
             cmap_sub,
             cmap_format,
+            gpos_kern,
         })
     }
 
@@ -212,12 +317,25 @@ impl TrueType {
 
     /// Kerning adjustment between two glyphs, in font units.
     ///
-    /// Only the legacy `kern` table (format 0) is read. Most fonts shipped in the
-    /// last decade keep their kerning in `GPOS` instead, so this returns `None` for
-    /// those and text is laid out with plain advances: visibly looser, never wrong.
-    /// Reading `GPOS` means contextual and class-based lookups, which is separate
-    /// work rather than a tweak here.
+    /// Reads the `GPOS` `kern` feature (PairPos formats 1 and 2, including
+    /// extension lookups) when the font has one, otherwise falls back to the
+    /// legacy `kern` table (format 0). Within one lookup the first subtable
+    /// that matches the pair wins; adjustments from separate lookups add up.
+    /// Only horizontal advances are read (value record field XAdvance), which
+    /// is what the `kern` feature uses in practice.
     pub fn kern(&self, left: u16, right: u16) -> Option<i16> {
+        if !self.gpos_kern.is_empty() {
+            let mut total: i32 = 0;
+            for lookup in &self.gpos_kern {
+                for sub in lookup {
+                    if let Some(v) = self.gpos_pair_value(*sub, left, right) {
+                        total += v as i32;
+                        break;
+                    }
+                }
+            }
+            return Some(total.clamp(i16::MIN as i32, i16::MAX as i32) as i16);
+        }
         let kern = self.table("kern")?;
         let d = &self.data;
         let version = u16_at(d, kern.offset).ok()?;
@@ -260,6 +378,139 @@ impl TrueType {
             at += length;
         }
         None
+    }
+
+    /// Coverage index of `gid` in a Coverage table (format 1 or 2), or `None`
+    /// when the glyph is not covered.
+    fn coverage_index(&self, cov: usize, gid: u16) -> Option<u16> {
+        let d = &self.data;
+        match u16_at(d, cov).ok()? {
+            1 => {
+                let count = u16_at(d, cov + 2).ok()? as usize;
+                let (mut lo, mut hi) = (0usize, count);
+                while lo < hi {
+                    let mid = (lo + hi) / 2;
+                    let g = u16_at(d, cov + 4 + mid * 2).ok()?;
+                    if g == gid {
+                        return Some(mid as u16);
+                    }
+                    if g < gid {
+                        lo = mid + 1;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                None
+            }
+            2 => {
+                let count = u16_at(d, cov + 2).ok()? as usize;
+                let (mut lo, mut hi) = (0usize, count);
+                while lo < hi {
+                    let mid = (lo + hi) / 2;
+                    let rec = cov + 4 + mid * 6;
+                    let start = u16_at(d, rec).ok()?;
+                    let end = u16_at(d, rec + 2).ok()?;
+                    if gid < start {
+                        hi = mid;
+                    } else if gid > end {
+                        lo = mid + 1;
+                    } else {
+                        let first = u16_at(d, rec + 4).ok()?;
+                        return Some(first + (gid - start));
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Class of `gid` in a ClassDef table (format 1 or 2); glyphs outside any
+    /// range belong to class 0.
+    fn class_of(&self, cd: usize, gid: u16) -> Option<u16> {
+        let d = &self.data;
+        match u16_at(d, cd).ok()? {
+            1 => {
+                let start = u16_at(d, cd + 2).ok()?;
+                let count = u16_at(d, cd + 4).ok()?;
+                if gid >= start && gid < start.saturating_add(count) {
+                    u16_at(d, cd + 6 + (gid - start) as usize * 2).ok()
+                } else {
+                    Some(0)
+                }
+            }
+            2 => {
+                let count = u16_at(d, cd + 2).ok()? as usize;
+                let (mut lo, mut hi) = (0usize, count);
+                while lo < hi {
+                    let mid = (lo + hi) / 2;
+                    let rec = cd + 4 + mid * 6;
+                    let start = u16_at(d, rec).ok()?;
+                    let end = u16_at(d, rec + 2).ok()?;
+                    if gid < start {
+                        hi = mid;
+                    } else if gid > end {
+                        lo = mid + 1;
+                    } else {
+                        return u16_at(d, rec + 4).ok();
+                    }
+                }
+                Some(0)
+            }
+            _ => None,
+        }
+    }
+
+    /// Adjustment of one PairPos subtable for `(left, right)`. `None` means the
+    /// subtable does not match (so the next subtable of the lookup may try);
+    /// `Some(0)` means it matched with a zero adjustment and the lookup stops.
+    fn gpos_pair_value(&self, sub: GposPairSub, left: u16, right: u16) -> Option<i16> {
+        let d = &self.data;
+        let at = sub.at;
+        let cov = at.checked_add(u16_at(d, at + 2).ok()? as usize)?;
+        let ci = self.coverage_index(cov, left)?;
+        let vf1 = u16_at(d, at + 4).ok()?;
+        let vf2 = u16_at(d, at + 6).ok()?;
+        let size1 = 2 * (vf1 & 0xff).count_ones() as usize;
+        let size2 = 2 * (vf2 & 0xff).count_ones() as usize;
+        if sub.format == 1 {
+            let count = u16_at(d, at + 8).ok()? as usize;
+            if ci as usize >= count {
+                return None;
+            }
+            let ps = at.checked_add(u16_at(d, at + 10 + ci as usize * 2).ok()? as usize)?;
+            let n = u16_at(d, ps).ok()? as usize;
+            let rec_size = 2 + size1 + size2;
+            let (mut lo, mut hi) = (0usize, n);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                let rec = ps + 2 + mid * rec_size;
+                let glyph = u16_at(d, rec).ok()?;
+                if glyph == right {
+                    return x_advance_at(d, rec + 2, vf1);
+                }
+                if glyph < right {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            None
+        } else {
+            let cd1 = at.checked_add(u16_at(d, at + 8).ok()? as usize)?;
+            let cd2 = at.checked_add(u16_at(d, at + 10).ok()? as usize)?;
+            let c1 = u16_at(d, at + 12).ok()? as usize;
+            let c2 = u16_at(d, at + 14).ok()? as usize;
+            let k1 = self.class_of(cd1, left)? as usize;
+            let k2 = self.class_of(cd2, right)? as usize;
+            if k1 >= c1 || k2 >= c2 {
+                return None;
+            }
+            let rec = at
+                .checked_add(16)?
+                .checked_add((k1 * c2 + k2) * (size1 + size2))?;
+            x_advance_at(d, rec, vf1)
+        }
     }
 
     pub fn glyph_for_char(&self, ch: char) -> Option<u16> {

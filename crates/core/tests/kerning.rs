@@ -78,3 +78,88 @@ fn kern_changes_layout_width() {
         layout.width
     );
 }
+
+// --- GPOS kerning ---------------------------------------------------------
+//
+// Expected values below were measured in headless Chrome 159 (HarfBuzz) with
+// the same Inter-Regular.ttf loaded via @font-face at 2048px and compared with
+// plain hmtx advances, so they encode real shaper behaviour, not the reader.
+
+fn inter_regular() -> TrueType {
+    let bytes = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+    TrueType::parse(bytes.to_vec()).expect("parse bundled Inter Regular")
+}
+
+fn pair(font: &TrueType, a: char, b: char) -> Option<i16> {
+    let ga = font.glyph_for_char(a).expect("left glyph");
+    let gb = font.glyph_for_char(b).expect("right glyph");
+    font.kern(ga, gb)
+}
+
+#[test]
+fn gpos_kern_reads_inter_latin_pairs() {
+    // Inter ships no legacy `kern` table at all: every value comes from GPOS.
+    let font = inter_regular();
+    assert_eq!(pair(&font, 'A', 'V'), Some(-140));
+    assert_eq!(pair(&font, 'T', 'o'), Some(-160));
+    assert_eq!(pair(&font, 'L', 'T'), Some(-197));
+    assert_eq!(pair(&font, 'r', '.'), Some(-128));
+    // Positive kerning exists too.
+    assert_eq!(pair(&font, 'A', 'A'), Some(30));
+    // Pairs without kerning are zero, not invented.
+    assert_eq!(pair(&font, 'H', 'o'), Some(0));
+    assert_eq!(pair(&font, 'x', 'y'), Some(0));
+}
+
+#[test]
+fn gpos_kern_reads_greek_and_cyrillic_class_pairs() {
+    // Greek and Cyrillic live in the class-based format 2 subtable.
+    let font = inter_regular();
+    assert_eq!(pair(&font, '\u{0391}', '\u{03a4}'), Some(-174)); // Α Τ
+    assert_eq!(pair(&font, '\u{03a4}', '\u{03b1}'), Some(-160)); // Τ α
+    assert_eq!(pair(&font, '\u{0413}', '\u{0410}'), Some(-174)); // Г А
+    assert_eq!(pair(&font, '\u{0422}', '\u{043e}'), Some(-160)); // Т о
+    assert_eq!(pair(&font, '\u{0420}', '\u{0430}'), Some(0)); // Р а: no kern
+}
+
+#[test]
+fn gpos_kern_first_matching_subtable_wins_inside_a_lookup() {
+    // Inter's `kern` feature applies lookups 2, 3, 1. A lookup can hold an
+    // exception subtable (format 1) followed by a class subtable (format 2);
+    // HarfBuzz stops at the first subtable that matches, so only that value
+    // is used. Summing both (a tempting shortcut) would give -231 / -185.
+    let font = inter_regular();
+    assert_eq!(pair(&font, 'T', '\u{00e4}'), Some(-81)); // T ä: format 1 wins
+    assert_eq!(pair(&font, '\u{00b5}', '\u{2018}'), Some(-104)); // µ ‘: format 1 wins
+    // Lookup 3 (direct format 1) handles punctuation + combining mark.
+    assert_eq!(pair(&font, ',', '\u{0300}'), Some(-279));
+}
+
+#[test]
+fn gpos_kern_changes_layout_width() {
+    use codeframe_core::scene::text::TextSpec;
+    use std::sync::Arc;
+
+    let bytes = include_bytes!("../assets/fonts/Inter-Regular.ttf").to_vec();
+    let font = TrueType::parse(bytes.clone()).expect("parse Inter");
+    let upm = font.units_per_em as f32;
+    let spec = TextSpec::new("AVATAR To".to_string(), Arc::new(bytes)).size(100.0);
+    let mut blobs = Vec::new();
+    let layout = codeframe_core::scene::text::layout(&spec, &mut blobs).expect("layout");
+
+    // Headless Chrome 159 (HarfBuzz) with the same font at 2048px measures
+    // "AVATAR To" as 10630 units, i.e. 10630 / 2048 * 100 = 519.04 px at 100px.
+    // Unkerned advances add up to more, so this fails if kerning is dropped.
+    let mut plain = 0.0f32;
+    for ch in "AVATAR To".chars() {
+        let g = font.glyph_for_char(ch).expect("glyph");
+        plain += font.advance_width(g) / upm * 100.0;
+    }
+    let expected = 10630.0 / 2048.0 * 100.0;
+    assert!(plain > expected + 5.0, "test string must actually kern");
+    assert!(
+        (layout.width - expected).abs() < 0.5,
+        "width {} does not reflect GPOS kerning (expected {expected}, plain {plain})",
+        layout.width
+    );
+}

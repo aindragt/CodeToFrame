@@ -15,10 +15,10 @@ and the Windows clipboard format. Everything runs locally.
 | Paste into Figma Desktop from a locally built payload | proven, measured |
 | Real font text (TrueType glyph outlines, `derivedTextData`) | proven |
 | Chrome extension: generate + copy, then Ctrl+V in Figma | proven, measured |
-| Kerning from the legacy `kern` table (format 0) | proven |
+| Kerning from `GPOS` (`kern` feature: PairPos formats 1 and 2, extension lookups) and the legacy `kern` table (format 0) | proven in Figma, measured (bundled Inter pairs match Chrome/HarfBuzz exactly; `AVATAR To` glyph x 0/49.727/99.453/147.852/192.695/247.891/321.875/367.266; Figma ink width 510 vs Chrome 511 px, unkerned 549; see `STATUS-PASTE.md`) |
 | Bundled Inter weights: Regular, Medium, SemiBold, Bold | proven |
 | Labels inside styled spans/buttons (badges, pills) | proven |
-| Kerning via `GPOS`, CFF/OTF fonts, `.ttc` | not yet |
+| CFF/OTF fonts, `.ttc` collections | not yet |
 | Multi-line wrapping (from browser line breaks, width + line-height) | proven |
 | Left/center/right text alignment | left verified in Figma by pixel measurement; center offset engine-tested |
 | Baseline placement from measured browser font ascent | proven in Figma (ink within ~0.2-0.4px on title/body) |
@@ -217,6 +217,15 @@ what has not. Two rules that came out of getting the measurement wrong first:
   method is skipped because Chrome re-applies the hue method to the generated
   stops and paints rainbow artefacts. Other layer types (`image-set()`,
   `element()`) are skipped rather than approximated.
+- Kerning reads the `GPOS` `kern` feature's pair positioning (lookup type 2,
+  formats 1 and 2, directly or through type 9 extension lookups): within a
+  lookup the first matching subtable wins, separate lookups add up, and only
+  the XAdvance field is read. A font without a `GPOS` `kern` feature falls back
+  to the legacy `kern` table. Limits: contextual/class-substitution kerning
+  that depends on `GSUB` or mark attachment is not applied, and adjacent
+  glyphs of different scripts (e.g. Latin `A` + Greek `τ`) are kerned if the
+  font has the pair while Chrome splits them into separate script runs and
+  does not kern across (1 of 30 measured pairs).
 - `box-shadow` is emitted as Figma `DROP_SHADOW` / `INNER_SHADOW` effects:
   CSS `blur` maps to Figma `radius`, CSS `spread` to Figma `spread`, colour alpha
   to the effect colour. `border-radius` shadows use the node radius.

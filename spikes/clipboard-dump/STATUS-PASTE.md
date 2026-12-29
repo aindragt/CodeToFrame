@@ -604,3 +604,60 @@ kalau pengguna memberi izin saat itu juga. Bersihkan hasil percobaan dengan
   nodeChanges 3.799, Page 1 direct children 44, 0 node probe tersisa. Figma
   ditutup, registry dibersihkan: 26 entri, manifest hanya SP-01 (id 1) dan
   SP-05 (id 24).
+
+## 2026-12-29 - GPOS kerning (PairPos, kelas, extension lookup)
+
+- Font Inter bawaan (`crates/core/assets/fonts/Inter-*.ttf`) tidak punya tabel
+  `kern` sama sekali; semua kerning ada di `GPOS` (feature `kern`, lookup 2, 3,
+  1: lookup 1 = extension type 9 -> PairPos format 1 + format 2, lookup 2 =
+  PairPos format 1 + format 2, lookup 3 = PairPos format 1). Sebelum ini teks
+  Inter di Figma memakai advance polos tanpa kerning.
+- `crates/core/src/font/mod.rs`: `TrueType::parse` membaca `GPOS` dan
+  mengumpulkan subtable PairPos dari semua lookup yang dirujuk feature `kern`
+  (lookup type 2 langsung atau lewat type 9; format 1 dan 2). `kern(left,
+  right)` menjumlahkan nilai XAdvance antar-lookup; di dalam satu lookup
+  subtable pertama yang cocok yang dipakai (format 1: coverage + pasangan ada;
+  format 2: glyph kiri ada di coverage, kelas kiri/kanan di dalam batas).
+  Hanya field XAdvance yang dibaca. Font tanpa `GPOS` `kern` tetap jatuh ke
+  tabel `kern` lama.
+- Referensi shaper: Chrome headless 159, Inter-Regular.ttf lewat `@font-face`
+  pada kanvas 2048px (1 unit font = 1 px), 30 pasangan: 29/30 cocok dengan
+  model. Bukti aturan "subtable pertama menang": `Tä` = -81 (format 1
+  exception, bukan -150 dari kelas), `µ‘` = -104 (bukan -81 dari subtable
+  kelas di lookup yang sama). Pasangan kelas
+  Yunani/Kiril cocok: ΑΤ -174, Τα -160, ΓА -174, То -160, Ра 0. Satu-satunya
+  beda: `Aτ` (Latin + Yunani) = 0 di Chrome karena HarfBuzz memecah run per
+  skrip, sedangkan tabel font punya pasangan -197 (didokumentasikan sebagai
+  limit). Nilai positif juga terbaca: AA +30.
+- `crates/core/tests/kerning.rs`: 4 test baru (nilai Latin, nilai
+  Yunani/Kiril, aturan subtable pertama + lookup 3 koma+combining grave -279,
+  lebar layout "AVATAR To" = 10630/2048*100 = 519.04 px sama dengan Chrome).
+  `cargo test` semua lulus (7 test di kerning.rs). WASM di-build ulang
+  (1951.4 KB), `node tools/extension-manifest-e2e.mjs` PASS.
+- Bukti Figma Desktop (PBL, Page 1, zoom 100%, DPR 1.25): halaman live
+  `kern-probe-live.html` memuat Inter lewat `@font-face`, menunggu
+  `document.fonts.ready`, lalu converter asli menghasilkan frame putih
+  `div#p1` 560x300 dengan `div#t1` 520x97 (teks "AVATAR To" 80px, baseline 78)
+  dan `div#t2` 520x68 (teks "Tä To AV" 56px, baseline 54). Scene di-paste via
+  `wasm-build-scene.mjs`.
+- Copy-back (`kp2-copyback.html`, Ctrl+C tepat setelah paste): 8 nodeChanges;
+  posisi x glyph di `derivedTextData.glyphs` persis sama dengan keluaran
+  engine/Chrome: baris 1 = 0, 49.727, 99.453, 147.852, 192.695, 247.891,
+  321.875, 367.266 (tanpa kerning: V 55.195, T 165.586, o 401.602, lebar
+  443.672); baris 2 = 0, 33.934, 81.129, 112.902, 162.230, 197.039. layoutSize
+  width 415.234375 dan 235.67578125 = lebar Chrome dengan kerning.
+- Pengukuran piksel (`kp2-clean.png` vs `kern-ref-kerned.png` /
+  `kern-ref-unkerned.png`, Chrome headless DPR 1.25, `measure-kern.py`): frame
+  Figma 699x374 px layar (x 530..1228, y 354..727). Baris 1: tinta Figma
+  x 33..542 lebar 510, y 49..122 tinggi 74; Chrome kerned lebar 511
+  (x 33..543, y 50..122); Chrome unkerned lebar 549. MAD Figma vs Chrome
+  kerned 2.91/255 (shift terbaik dx=0, dy=1; 1515/90870 piksel >64) vs
+  unkerned 39.08/255 (15286/90870). Baris 2: tinta Figma lebar 289 vs kerned
+  290 vs unkerned 303; MAD 1.59/255 vs 11.01/255. Chrome kerned vs unkerned:
+  38.43/255 dan 13.09/255.
+- Pembersihan: plugin guard-ID sementara "CTF Kern Cleanup" (hanya menghapus
+  FRAME `div#p1` 560x300 dengan dua anak `div#t1` 520x97 "AVATAR To" dan
+  `div#t2` 520x68 "Tä To AV") dijalankan lewat Ctrl+/ -> nama plugin -> Enter.
+  Copy-back pasca-bersih (`kp-baseline-after.html`): nodeChanges 3.799, Page 1
+  direct children 44, 0 node probe tersisa. Figma ditutup, registry
+  dibersihkan: 26 entri (SP-01 id 1, SP-05 id 24).
