@@ -1,5 +1,11 @@
 # ROADMAP — CodeToFrame (Rust)
 
+> **Catatan (arsip):** dokumen ini adalah rencana kerja awal (status per
+> 2026-12-26) dan disimpan sebagai catatan sejarah. Sebagian besar poin di bawah
+> sudah selesai sejak v0.3.0. Status terkini ada di [README](../README.md),
+> [docs/VERIFICATION.md](VERIFICATION.md), dan
+> [catatan rilis](releases/v0.3.0.md).
+
 Status per 2026-12-26: **engine Rust sudah menghasilkan payload yang diterima Figma.**
 Bukan prototipe lagi: `codeframe demo` (payload 100% buatan Rust) menambah node di Figma
 Desktop, diukur dengan harness node-count (`+3 node`), dan terlihat di screenshot.

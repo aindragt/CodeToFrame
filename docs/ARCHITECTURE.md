@@ -1,0 +1,164 @@
+# Architecture
+
+CodeToFrame turns a rendered web page into native Figma layers without a Figma
+plugin, a server, or an upload. A Chrome extension reads the page in the browser
+tab, a Rust engine compiled to WebAssembly converts it into Figma's own clipboard
+payload, and `Ctrl+V` in Figma Desktop does the rest.
+
+![CodeToFrame architecture: Chrome tab -> CodeToFrame extension (content script + Rust/WASM engine) -> clipboard -> Figma Desktop](assets/architecture.svg)
+
+## Pipeline
+
+### 1. Capture — content script (`extension/`)
+
+The extension declares no static `content_scripts` and no `host_permissions`.
+`background.js` injects `wasm.js`, `dom-to-scene.js` and `content.js` into the
+active tab only when the user triggers a capture (`Ctrl+Shift+E`, the popup
+button, or the page context menu), using the `activeTab` permission.
+
+`dom-to-scene.js` walks the rendered DOM and builds a JSON scene:
+
+- **Layers.** Boxes become `frame` / `rect` elements with fills, corner radius,
+  borders, shadows and opacity from computed styles. Inline text stays inside its
+  paragraph as one text block.
+- **Text.** Each text node carries its string, font stack, weight, style, size,
+  line height, measured ascent/baseline, alignment and the browser's line breaks.
+  Single-line labels in snug boxes with equal side padding (badges, pills) are
+  centred inside the content box.
+- **Page fonts.** `@font-face` rules are collected from same-origin `<style>` and
+  `<link>` CSSOM, following `@import` and nested `@media` / `@supports`, and from
+  the CSS text of CORS-enabled cross-origin stylesheets. A text node's candidates
+  are chosen by computed `font-family` order, weight distance to the rule's range,
+  exact style (`italic`/`oblique` only match a declared non-normal face) and
+  `unicode-range` coverage. `src` prefers WOFF2, then WOFF, then SFNT; `local()`,
+  EOT and SVG sources are skipped. Fonts are fetched with `credentials: "omit"`,
+  keyed by the SHA-1 of their bytes, and only the fonts referenced by a text node
+  are copied into the scene's top-level `fonts` bank.
+- **Images.** Visible `<img>` sources and CSS `background-image: url(...)` layers
+  are fetched, hashed with SHA-1 and stored in the top-level `images` map. SVG is
+  rasterised to PNG at its intrinsic size.
+- **Limits.** Scenes are capped at 400 elements and 24 levels deep
+  (`stats.truncated`), 40 font files (2.5 MB each, 8 MB total), and 60 images
+  (2.5 MB each, 8 MB total). At most 2 faces per family and 4 candidates per text
+  node are considered.
+
+The page's own URL and cookies never travel with the payload; cross-origin
+resources that refuse CORS are skipped and counted in the capture stats.
+
+### 2. Rust engine (`crates/core`)
+
+The same crate builds as a native library for the CLI and as
+`wasm32-unknown-unknown` for the extension. It exports a plain C ABI — no
+`wasm-bindgen` step.
+
+- **Text layout.** Lines are broken from the browser's line breaks, content width
+  and line-height, using the chosen font's advances and kerning. Alignment
+  (left/center/right) offsets each line by its visible width. Baseline placement
+  uses the measured browser ascent.
+- **Fonts.** Outlines come from the font file itself:
+  - TrueType `glyf` (including composite glyphs), static and variable;
+  - CFF 1 (`CFF ` table: Type 2 charstrings, local/global subroutines, plain and
+    CID-keyed `FDArray`/`FDSelect`; cubics converted to quadratic segments);
+  - `.ttc` collections (first face);
+  - WOFF 1 (per-table zlib, sfnt rebuilt) and WOFF 2 (brotli + `glyf`/`loca`
+    reconstruction);
+  - variable TrueType fonts with a `wght` axis, instanced at the node's CSS weight
+    with `skrifa` (unhinted outlines, rounded advances) and GPOS `kern` variation
+    deltas from the font's `ItemVariationStore`.
+
+  One face is chosen per text node: the first candidate covering every
+  non-whitespace character wins, otherwise bundled Inter if it covers the text,
+  otherwise the best-covering candidate. Characters missing from the chosen font
+  are dropped with a warning instead of being drawn as tofu.
+- **Kerning.** The `GPOS` `kern` feature's pair positioning (lookup type 2,
+  formats 1 and 2, directly or through type 9 extension lookups; first matching
+  subtable wins, separate lookups add up, XAdvance only). Fonts without a GPOS
+  `kern` feature fall back to the legacy `kern` table. Contextual kerning that
+  depends on `GSUB` or mark attachment is not applied.
+- **Paints and effects.** Gradients (linear, radial, conic and the three
+  `repeating-*` forms, any stops, per-stop alpha, colour hints, and `in <colour-space>`
+  interpolation across 16 CSS colour spaces) are converted in the DOM converter
+  into Figma paint stops and transforms. Images become `IMAGE` paints backed by
+  `Message.blobs`; `box-shadow` becomes `DROP_SHADOW` / `INNER_SHADOW` effects;
+  borders become strokes with dash patterns and independent side weights.
+- **Encoding.** The scene is encoded as a `fig-kiwi` message: a kiwi schema plus
+  the message data, with glyph outlines, `derivedTextData`, paints and blobs, and
+  the Figma layer metadata (`fontName`, `fontMetaData`, style overrides).
+
+### 3. Clipboard (`extension/content.js` + `extension/wasm.js`)
+
+The engine writes an HTML clipboard payload in Figma's paste format: a
+`data-buffer` attribute holding the base64-encoded fig-kiwi message. The content
+script extracts the fragment between the Figma markers and writes it to the
+clipboard as `text/html` through `navigator.clipboard.write`, with a plain-text
+fallback.
+
+### 4. Paste — Figma Desktop
+
+`Ctrl+V` on a Figma canvas reads the clipboard HTML, decodes `data-buffer` and
+creates native layers. Figma does not re-lay out pasted text: it renders the
+glyph outlines, positions and advances carried in `derivedTextData`, which is why
+fonts travel inside the payload.
+
+## Why it is built this way
+
+**Why WASM.** A browser extension cannot run a native binary. Rust compiled to
+`wasm32-unknown-unknown` gives the same engine to the extension and the CLI, with
+no server in between.
+
+**Why the clipboard carries only a fragment.** Chrome always writes its own
+CF_HTML header and treats the `text/html` you give it as page content. Handing it
+a whole CF_HTML document gets that document wrapped inside another one, with the
+payload markers HTML-escaped. Sending only the fragment lets Chrome write the
+header, and Figma reads the `data-buffer` attribute after parsing, where the
+escapes are already resolved.
+
+**Why zstd needs the one-shot compressor.** Figma writes *single-segment* zstd
+frames (frame header `0x60`). A streaming encoder cannot know the input length up
+front, so it writes a streaming frame (`0x00`), and Figma rejects it even though
+the decompressed bytes are identical. The wasm build skips zstd entirely and uses
+raw deflate for the message chunk, which Figma also accepts — proven by paste.
+
+**Why fonts travel with the payload.** Figma renders the glyph outlines we send
+rather than looking up fonts by name. A text layer therefore embeds the outlines
+of the font it uses; for pages that is the matched `@font-face` face, and when no
+page face fits, the bundled Inter faces.
+
+## Repository layout
+
+```
+crates/core          the engine: kiwi codec, scene builder, font outlines and layout
+crates/cli           `codeframe` command for inspection and round-trip testing
+extension/           Chrome extension (MV3): content script, DOM converter, WASM glue, popup
+tools/               build, test and measurement harnesses (not shipped)
+fixtures/template/   node attribute templates frozen from a real Figma capture
+docs/                architecture, verification matrix, release notes, README images
+spikes/              reverse-engineering notes and raw proof logs (STATUS-PASTE.md)
+```
+
+## Build and test
+
+Requires Rust with the `wasm32-unknown-unknown` target and Node.js 22+.
+
+```bash
+npm run build      # build wasm into extension/codeframe_core.wasm
+npm test           # wasm-feature and workspace Rust tests + DOM converter checks
+npm run test:e2e   # load extension/ unpacked in a real Chrome, exercise shortcut + popup
+```
+
+`npm test` runs the `wasm` feature unit tests
+(`cargo test -p codeframe-core --lib --features wasm,no-zstd`), the rest of the
+workspace tests, and `tools/dom-convert-test.mjs`. The DOM converter test includes
+a real second origin for cross-origin stylesheets and checks page `@font-face`
+matching (variable weight ranges, static weights, declared and synthesized
+italics, family/weight fallback, missing-family fallback, `unicode-range`, face
+inventory and relative URL resolution).
+
+`tools/build-extension.mjs --watch` rebuilds the wasm on save. The e2e harness
+(`tools/extension-manifest-e2e.mjs`) loads the unpacked extension in a temporary
+Chrome profile, verifies the page is not injected before capture, then runs both
+the OS `Ctrl+Shift+E` shortcut and the popup button and decodes the resulting
+Windows clipboard payload. Its fixture serves a variable `@font-face` file and
+asserts the captured text node is labelled `Fixture Sans` Bold, carries seven
+glyphs and uses the weight-700 advance (`A` = 0.573 em, not the variable file's
+200 default and not Inter).
