@@ -179,6 +179,8 @@ second line
     <svg id="sh-open" width="24" height="24" viewBox="0 0 24 24"><polyline points="2,12 12,2 22,12" fill="none" stroke="#0088cc" stroke-width="2"/></svg>
     <svg id="sh-hole" width="24" height="24" viewBox="0 0 24 24"><path d="M3 3h18v18H3z M8 8v8h8V8z" fill="#222222" fill-rule="evenodd"/></svg>
     <svg id="sh-group" width="24" height="24" viewBox="0 0 24 24"><g transform="translate(2 2)" fill="#880000"><rect width="6" height="6"/><rect x="8" width="6" height="6"/></g></svg>
+    <svg id="sh-link" width="16" height="16" viewBox="0 0 16 16" fill="#111111"><path d="m7.775 3.275 1.25-1.25a3.5 3.5 0 1 1 4.95 4.95l-2.5 2.5a3.5 3.5 0 0 1-4.95 0 .751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018 1.998 1.998 0 0 0 2.83 0l2.5-2.5a2.002 2.002 0 0 0-2.83-2.83l-1.25 1.25a.751.751 0 0 1-1.042-.018.751.751 0 0 1-.018-1.042Zm-4.69 9.64a1.998 1.998 0 0 0 2.83 0l1.25-1.25a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042l-1.25 1.25a3.5 3.5 0 1 1-4.95-4.95l2.5-2.5a3.5 3.5 0 0 1 4.95 0 .751.751 0 0 1-.018 1.042.751.751 0 0 1-1.042.018 1.998 1.998 0 0 0-2.83 0l-2.5 2.5a1.998 1.998 0 0 0 0 2.83Z"/></svg>
+    <svg id="sh-book" width="16" height="16" viewBox="0 0 16 16" fill="#111111"><path d="M0 1.75A.75.75 0 0 1 .75 1h4.253c1.227 0 2.317.59 3 1.501A3.743 3.743 0 0 1 11.006 1h4.245a.75.75 0 0 1 .75.75v10.5a.75.75 0 0 1-.75.75h-4.507a2.25 2.25 0 0 0-1.591.659l-.622.621a.75.75 0 0 1-1.06 0l-.622-.621A2.25 2.25 0 0 0 5.258 13H.75a.75.75 0 0 1-.75-.75Zm7.251 10.324.004-5.073-.002-2.253A2.25 2.25 0 0 0 5.003 2.5H1.5v9h3.757a3.75 3.75 0 0 1 1.994.574ZM8.755 4.75l-.004 7.322a3.752 3.752 0 0 1 1.992-.572H14.5v-9h-3.495a2.25 2.25 0 0 0-2.25 2.25Z"/></svg>
   </div>
   <div id="svgfallback" style="width: 200px; height: 40px; background: #ffffff;">
     <svg id="fb-opacity" width="16" height="16" viewBox="0 0 16 16" opacity="0.5"><rect width="16" height="16" fill="#000000"/></svg>
@@ -636,7 +638,27 @@ try {
     JSON.stringify(groupVec[0].regions[0].loops) === "[[0,1,2,3]]" &&
     groupVec[0].fill === "#880000" && groupVec[1].fill === "#880000",
     `translated <g> wrong: ${JSON.stringify(groupVec)}`);
-  assert(results.svgshapes.stats.vectors === 9 && results.svgshapes.stats.images === 0 && results.svgshapes.stats.elements === 9,
+  // Octicon paths from the live GitHub page (the v0.5.0 live capture failed
+  // here): the path returns to its start within 1e-6 across a 0.005 rounding
+  // boundary (octicon-link starts at 7.775, 3.275), so the near-duplicate last
+  // vertex must snap onto the first or the engine rejects the loop as not a
+  // closed chain of segments.
+  const closedLoops = (v) => (v.regions || []).every((rg) => rg.loops.every((lp) => lp.every((si, k) => {
+    const a = v.segments[si], b = v.segments[lp[(k + 1) % lp.length]];
+    return v.vertices[a.end][0] === v.vertices[b.start][0] && v.vertices[a.end][1] === v.vertices[b.start][1];
+  })));
+  const linkV = shVec("sh-link")[0];
+  assert(linkV && linkV.regions.length === 1 && linkV.regions[0].loops.length === 2 && closedLoops(linkV),
+    `octicon-link loops must close after rounding: ${JSON.stringify(linkV && { v: linkV.vertices, s: linkV.segments.length, r: linkV.regions })}`);
+  const linkL0 = linkV.regions[0].loops[0];
+  const linkLast = linkV.segments[linkL0[linkL0.length - 1]];
+  const linkFirst = linkV.segments[linkL0[0]];
+  assert(JSON.stringify(linkV.vertices[linkLast.end]) === "[7.78,3.28]" && JSON.stringify(linkV.vertices[linkFirst.start]) === "[7.78,3.28]",
+    `octicon-link closing vertex must snap to the first: ${JSON.stringify({ end: linkV.vertices[linkLast.end], start: linkV.vertices[linkFirst.start] })}`);
+  const bookV = shVec("sh-book")[0];
+  assert(bookV && bookV.regions.length === 1 && bookV.regions[0].loops.length === 3 && closedLoops(bookV),
+    `octicon-book loops must close after rounding: ${JSON.stringify(bookV && { s: bookV.segments.length, r: bookV.regions })}`);
+  assert(results.svgshapes.stats.vectors === 11 && results.svgshapes.stats.images === 0 && results.svgshapes.stats.elements === 11,
     `svg shapes stats wrong: ${JSON.stringify(results.svgshapes.stats)}`);
 
   // Anything the vector converter cannot represent exactly stays on the PNG

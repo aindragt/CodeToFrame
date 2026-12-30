@@ -2371,6 +2371,13 @@ function opsToNetwork(ops, m, out) {
         if (!atStart) {
           const idx = addVertex(first.x, first.y);
           closing = addSeg(last.idx, [0, 0], idx, [0, 0]);
+        } else if (last.idx !== first.idx) {
+          // The path came back to its start within tolerance: snap the last
+          // vertex onto the first so the loop closes on identical rounded
+          // coordinates. Two points <1e-6 apart can still round differently
+          // when they sit on a 0.005 boundary (octicon-link: 7.775 -> 7.78 vs
+          // 7.77), which the engine's closure check rejects.
+          out.vertices[last.idx] = [first.x, first.y];
         }
         // run[0] has no incoming segment; every later point carries the
         // segment that arrived at it. When the path returned to its start that
@@ -2462,6 +2469,35 @@ function hexToRgb(hex) {
 }
 
 /**
+ * Mirror of `VectorNetwork::validate` (crates/core/src/scene/vector.rs):
+ * indices in range and every region loop a closed chain of segments, joints
+ * compared by rounded vertex position. The engine rejects an invalid network,
+ * which would fail the whole capture, so a shape that fails here falls back to
+ * the raster instead.
+ */
+function vectorLayerValid(layer) {
+  const nv = layer.vertices.length;
+  for (const s of layer.segments) {
+    if (s.start < 0 || s.start >= nv || s.end < 0 || s.end >= nv) return false;
+  }
+  for (const rg of layer.regions) {
+    if (!rg.loops || rg.loops.length === 0) return false;
+    for (const lp of rg.loops) {
+      if (!lp || lp.length === 0) return false;
+      for (const i of lp) if (i < 0 || i >= layer.segments.length) return false;
+      for (let k = 0; k < lp.length; k++) {
+        const a = layer.segments[lp[k]];
+        const b = layer.segments[lp[(k + 1) % lp.length]];
+        const va = layer.vertices[a.end];
+        const vb = layer.vertices[b.start];
+        if (va[0] !== vb[0] || va[1] !== vb[1]) return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
  * Inline <svg> -> vector layers, or null when the icon is too complex and
  * must stay a raster. Shapes are walked in paint order; each painted shape is
  * one `kind: "vector"` layer. Coordinates are CSS px inside the element box.
@@ -2528,7 +2564,7 @@ function svgVectorLayers(el, win, cssW, cssH) {
       // network cannot express both, so a filled open shape stays a raster.
       if (own.fill && net.openRuns) return null;
       if (net.segments.length === 0) continue;
-      layers.push({
+      const layer = {
         kind: "vector",
         fill: own.fill,
         ...(own.stroke ? {
@@ -2547,7 +2583,9 @@ function svgVectorLayers(el, win, cssW, cssH) {
           ...((s.t1[0] || s.t1[1]) ? { tEnd: [round2(s.t1[0]), round2(s.t1[1])] } : {}),
         })),
         regions: net.regions.map((r) => ({ windingRule: r.windingRule, loops: r.loops })),
-      });
+      };
+      if (!vectorLayerValid(layer)) return null;
+      layers.push(layer);
       if (layers.length > 24) return null;
     }
     return true;
