@@ -60,6 +60,15 @@ which release) when it ships.
 - **Border bar corner radius.** `double` / mixed-colour / outline bars are
   square; rounded corners on bar borders would need either an engine
   arc/border primitive or per-corner bars.
-- **Figma Web re-check of the v0.4.0 payload.** The v0.4.0 live capture was
-  pasted and copied back in Figma Desktop only; the browser paste path was
-  last spot-checked in v0.3.1.
+- **Figma Web re-check of the v0.4.0 payload (attempted 2026-12-30, still
+  open).** The v0.4.0 live capture was pasted and copied back in Figma Desktop
+  only; the browser paste path was last spot-checked in v0.3.1. A re-check in
+  an isolated Chrome profile (a copy of the signed-in profile's storage, the
+  real `www.figma.com/files/` page) landed on `figma.com/login`: the copied
+  cookie store did not carry the Figma session. A real check needs a manual
+  sign-in in that isolated window (or the user's own Chrome); no account
+  credentials were entered. The payload itself still passes the pure-Rust
+  check without a browser: `cargo run -p codeframe-core --example roundtrip --
+  <clipboard.html>` decodes it with the real decoder, re-encodes it with the
+  real encoder (byte-identical), and checks all 1110 layers, 63 image fills,
+  88 strokes, 13 effects and 42 image SHA-1s (`docs/VERIFICATION.md`).

@@ -221,6 +221,30 @@ and the same 42 unique PNG hashes.
   browser's own width for a 14 px Inter line with -1.8 px tracking), while the
   desktop renderer here used wider system Segoe UI glyphs; Figma's own canvas
   is what the bottom panel shows.
+- **Payload check without a browser (pure Rust, 2026-12-30).** The Figma Web
+  re-check could not be done in an isolated profile: a copy of the signed-in
+  profile's storage landed on `figma.com/login` (the copied cookie store did
+  not carry the Figma session), and no credentials were entered. What was
+  checked instead is the payload itself with the real Rust code, no browser
+  and no Figma:
+  `cargo run -p codeframe-core --example roundtrip -- <clipboard.html>` (source
+  in `crates/core/examples/roundtrip.rs`). On the re-run payload (the clipboard
+  dump `gh-final.clip.html`, 1,627,153 chars; payload 1,145,479 bytes, fig-kiwi
+  v110): the message decodes to 5,363,328 bytes, re-encodes **byte-identical**
+  and decodes to an equal `Message`; 1112 `nodeChanges` (`FRAME` 667,
+  `TEXT` 364, `ROUNDED_RECTANGLE` 79, `DOCUMENT`, `CANVAS`), fill paints SOLID
+  649 and IMAGE 63 (561 SOLID fill paints + 88 SOLID stroke paints), 88
+  stroke nodes, 13 effect nodes, 14,053 characters of
+  text, fonts `Inter` Regular 293 / SemiBold 57 / Medium 13 / Bold 1, 42
+  unique image names and all 63 image fills whose blob hashes (SHA-1) to the
+  paint's name. On the first-run payload (`gh-after4.clip.html`): 1015
+  `nodeChanges`, SOLID 559 (471 + 88) + IMAGE 63, 88 strokes, 13 effects,
+  11,679 characters, Regular 246 / SemiBold 56 / Medium 13 / Bold 1, 42
+  names, 63/63 blob hashes - the same totals as the Figma Desktop copy-back
+  of that run (1013 layers, 11,679 characters, fill paints SOLID 471 / IMAGE
+  63, 88 stroke nodes, 13 effects, the same fonts and image hashes).
+  This proves the payload Figma receives is well-formed and lossless through
+  the encoder; it does not replace a real paste in Figma Web.
 
 ## Popup UI
 
