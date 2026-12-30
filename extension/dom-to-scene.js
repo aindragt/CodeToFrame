@@ -2337,6 +2337,18 @@ const _vecMat = {
  * subpath becomes its own vertex/segment run; closed subpaths (even a fill
  * with no `Z`, as SVG fills do) get the closing segment and a region loop.
  */
+/**
+ * SVG path ops -> Figma vector network (see docs/VECTOR-NODES.md). Every
+ * subpath becomes a chain of segments. A closed subpath also gets ONE vertex
+ * duplicating its first point: the chain's last segment ends on that duplicate
+ * (the fixture sample closes loop 0..15 with segment 15 -> 16, vertex 16 ==
+ * vertex 0). A path that already ends on its first point uses that last vertex
+ * as the duplicate. A region loop lists SEGMENT indices in traversal order
+ * (the wire format indexes segments, not vertices). All loops of the shape
+ * form one region; open subpaths keep segments only (stroke), and
+ * `out.openRuns` counts open subpaths with area so the caller can fall back
+ * when such a shape is filled.
+ */
 function opsToNetwork(ops, m, out) {
   const tr = (x, y) => _vecMat.apply(m, x, y);
   const addVertex = (x, y) => { out.vertices.push([x, y]); return out.vertices.length - 1; };
@@ -2344,37 +2356,40 @@ function opsToNetwork(ops, m, out) {
     const t0z = Math.abs(t0[0]) < 1e-6 && Math.abs(t0[1]) < 1e-6;
     const t1z = Math.abs(t1[0]) < 1e-6 && Math.abs(t1[1]) < 1e-6;
     out.segments.push({ start: a, t0: t0z ? [0, 0] : t0, end: b, t1: t1z ? [0, 0] : t1 });
+    return out.segments.length - 1;
   };
   let run = null;
   let cur = null, curPt = null;
-  let startPt = null, startIdx = -1;
-  let closed = false;
+  const loops = [];
   const finishRun = (isClosed) => {
     if (run && run.length >= 2) {
       if (isClosed) {
-        // A path that repeats its first point before Z already has the closing
-        // segment; otherwise add the segment from the last point back to the
-        // first. Either way the closing vertex is a duplicate of the first.
         const last = run[run.length - 1];
         const first = run[0];
         const atStart = Math.hypot(last.x - first.x, last.y - first.y) < 1e-6;
+        let closing = -1;
         if (!atStart) {
-          out.vertices.push([last.x, last.y]);
-          out.vertices.push([first.x, first.y]);
-          addSeg(out.vertices.length - 2, last.out, out.vertices.length - 1, first.in);
+          const idx = addVertex(first.x, first.y);
+          closing = addSeg(last.idx, [0, 0], idx, [0, 0]);
         }
-        out.regions.push({ windingRule: out._winding, loops: [run.map((p) => p.idx)] });
+        // run[0] has no incoming segment; every later point carries the
+        // segment that arrived at it. When the path returned to its start that
+        // last segment is the closing one; otherwise `closing` closes the loop.
+        const loop = run.slice(1).map((p) => p.segIn);
+        if (!atStart) loop.push(closing);
+        if (loop.length >= 2) loops.push(loop);
+      } else if (run.length >= 3) {
+        out.openRuns = (out.openRuns || 0) + 1;
       }
     }
     run = null;
   };
   const newRun = (x, y) => {
     const p = tr(x, y);
-    startPt = p; curPt = p;
-    run = [{ idx: addVertex(p[0], p[1]), x: p[0], y: p[1], in: [0, 0], out: [0, 0], closed: false }];
+    curPt = p;
+    run = [{ idx: addVertex(p[0], p[1]), x: p[0], y: p[1], segIn: -1 }];
     cur = run[0];
   };
-  const dropRun = () => { run = null; };
 
   for (const op of ops) {
     if (op.t === "M") {
@@ -2383,13 +2398,10 @@ function opsToNetwork(ops, m, out) {
     } else if (op.t === "L") {
       if (!run) continue;
       const p = tr(op.x, op.y);
-      const lastPt = curPt;
-      if (Math.hypot(p[0] - lastPt[0], p[1] - lastPt[1]) < 1e-6) {
-        continue;
-      }
+      if (Math.hypot(p[0] - curPt[0], p[1] - curPt[1]) < 1e-6) continue;
       const idx = addVertex(p[0], p[1]);
-      addSeg(cur.idx, [0, 0], idx, [0, 0]);
-      cur = { idx, x: p[0], y: p[1], in: [0, 0], out: [0, 0] };
+      const segIn = addSeg(cur.idx, [0, 0], idx, [0, 0]);
+      cur = { idx, x: p[0], y: p[1], segIn };
       run.push(cur);
       curPt = p;
     } else if (op.t === "C") {
@@ -2398,8 +2410,8 @@ function opsToNetwork(ops, m, out) {
       if (Math.hypot(p[0] - curPt[0], p[1] - curPt[1]) < 1e-6) continue;
       const c1 = tr(op.x1, op.y1), c2 = tr(op.x2, op.y2);
       const idx = addVertex(p[0], p[1]);
-      addSeg(cur.idx, [c1[0] - cur.x, c1[1] - cur.y], idx, [c2[0] - p[0], c2[1] - p[1]]);
-      cur = { idx, x: p[0], y: p[1], in: [c2[0] - p[0], c2[1] - p[1]], out: [0, 0] };
+      const segIn = addSeg(cur.idx, [c1[0] - cur.x, c1[1] - cur.y], idx, [c2[0] - p[0], c2[1] - p[1]]);
+      cur = { idx, x: p[0], y: p[1], segIn };
       run.push(cur);
       curPt = p;
     } else if (op.t === "Z") {
@@ -2407,6 +2419,7 @@ function opsToNetwork(ops, m, out) {
     }
   }
   finishRun(false);
+  if (loops.length > 0) out.regions.push({ windingRule: out._winding, loops });
 }
 
 function svgPaintOf(el, win) {
@@ -2511,6 +2524,9 @@ function svgVectorLayers(el, win, cssW, cssH) {
       if (ops.length === 0) continue;
       const net = { vertices: [], segments: [], regions: [], _winding: own.fillRule };
       opsToNetwork(ops, m, net);
+      // SVG fills an open subpath as if closed but strokes it open; the
+      // network cannot express both, so a filled open shape stays a raster.
+      if (own.fill && net.openRuns) return null;
       if (net.segments.length === 0) continue;
       layers.push({
         kind: "vector",

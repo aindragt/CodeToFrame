@@ -5,19 +5,25 @@
 //!
 //! ```text
 //! u32 vertexCount, u32 segmentCount, u32 regionCount        (12 bytes)
-//! vertex  (12 B): u32 flag(0), f32 x, f32 y
-//! segment (28 B): u32 flag(0), u32 startVertex, f32 tStartX, f32 tStartY,
+//! vertex  (12 B): u32 styleID(0), f32 x, f32 y
+//! segment (28 B): u32 styleID(0), u32 startVertex, f32 tStartX, f32 tStartY,
 //!                 u32 endVertex, f32 tEndX, f32 tEndY
-//! region: u32 windingRule, u32 loopCount, loopCount x { u32 n, u32 vertexIdx[n] }
+//! region: u32 (styleID << 1) | windingBit, u32 loopCount,
+//!         loopCount x { u32 segCount, u32 segIndex[segCount] }
 //! u32 0                                                     (trailing word)
 //! ```
 //!
 //! Coordinates are node-local pixels (same units as the node `size`). Tangents
 //! are offsets relative to their vertex, in the same units — not normalised.
-//! A segment with both tangents zero is a straight line. A closed region is a
-//! list of vertices; the closing vertex is duplicated in `vertices` and the
-//! segments run `v0→v1 … v(n-1)→vn`. The layout was decoded from the `VECTOR`
-//! node in `fixtures/template/figma-message.zst`; see `docs/VECTOR-NODES.md`.
+//! A segment with both tangents zero is a straight line. A region's loops list
+//! **segment indices** in traversal order, each a closed chain of segments:
+//! the fixture sample closes loop `0..15` with segment `15 -> 16` where vertex
+//! `16` duplicates vertex `0`; Figma's own SVG paste closes `3 -> 0` directly.
+//! The region word's low bit is `1` for non-zero and `0` for even-odd winding
+//! (the fixture sample is word `1`, a Figma Desktop even-odd paste is word
+//! `0`); the upper bits are a style override id, 0 here. Layout from the
+//! `VECTOR` node in `fixtures/template/figma-message.zst` and a Figma Desktop
+//! SVG paste; see `docs/VECTOR-NODES.md`.
 
 use crate::kiwi::bytes::{err, Result};
 
@@ -38,8 +44,8 @@ pub struct Segment {
     pub t_end: (f32, f32),
 }
 
-/// A filled region: one or more closed loops of vertex indices, filled with
-/// `winding_rule` (`0` non-zero, `1` even-odd).
+/// A filled region: one or more closed loops of segment indices, filled with
+/// `winding_rule` (`0` non-zero, `1` even-odd — the kiwi `WindingRule` enum).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Region {
     pub winding_rule: u32,
@@ -77,7 +83,9 @@ impl VectorNetwork {
             out.extend_from_slice(&s.t_end.1.to_le_bytes());
         }
         for r in &self.regions {
-            out.extend_from_slice(&r.winding_rule.to_le_bytes());
+            // styleID 0 in the upper bits; low bit 1 = non-zero, 0 = even-odd.
+            let word: u32 = if r.winding_rule == 0 { 1 } else { 0 };
+            out.extend_from_slice(&word.to_le_bytes());
             out.extend_from_slice(&(r.loops.len() as u32).to_le_bytes());
             for lp in &r.loops {
                 out.extend_from_slice(&(lp.len() as u32).to_le_bytes());
@@ -122,7 +130,8 @@ impl VectorNetwork {
         }
         let mut regions = Vec::with_capacity(region_count.min(1024));
         for _ in 0..region_count {
-            let winding_rule = r.u32()?;
+            let word = r.u32()?;
+            let winding_rule = if word & 1 == 1 { 0 } else { 1 };
             let loop_count = r.u32()? as usize;
             let mut loops = Vec::with_capacity(loop_count.min(256));
             for _ in 0..loop_count {
@@ -142,25 +151,51 @@ impl VectorNetwork {
         if r.remaining() >= 4 {
             let _tail = r.u32()?;
         }
-        for s in &segments {
-            if s.start as usize >= vertex_count || s.end as usize >= vertex_count {
+        let net = Self {
+            vertices,
+            segments,
+            regions,
+        };
+        net.validate()?;
+        Ok(net)
+    }
+
+    /// Check that every index is in range and that each region loop is a
+    /// closed chain of segments. Figma's reader traps on a network that breaks
+    /// these rules (a loop listing a vertex index, or a chain that never comes
+    /// back to its start), so a network that fails this must never be emitted.
+    pub fn validate(&self) -> Result<()> {
+        let nv = self.vertices.len();
+        for s in &self.segments {
+            if s.start as usize >= nv || s.end as usize >= nv {
                 return err("vector network segment index out of range");
             }
         }
-        for rg in &regions {
+        for rg in &self.regions {
+            if rg.loops.is_empty() {
+                return err("vector network region has no loops");
+            }
             for lp in &rg.loops {
+                if lp.is_empty() {
+                    return err("vector network loop has no segments");
+                }
                 for &i in lp {
-                    if i as usize >= vertex_count {
-                        return err("vector network region index out of range");
+                    if i as usize >= self.segments.len() {
+                        return err("vector network region segment index out of range");
+                    }
+                }
+                for (k, &i) in lp.iter().enumerate() {
+                    let a = self.segments[i as usize];
+                    let b = self.segments[lp[(k + 1) % lp.len()] as usize];
+                    // A closed chain may end on a duplicated vertex, so the
+                    // joint is compared by position, not by index.
+                    if self.vertices[a.end as usize] != self.vertices[b.start as usize] {
+                        return err("vector network loop is not a closed chain of segments");
                     }
                 }
             }
         }
-        Ok(Self {
-            vertices,
-            segments,
-            regions,
-        })
+        Ok(())
     }
 
     /// Bounding box of the vertices as `(min_x, min_y, max_x, max_y)`.
@@ -258,6 +293,73 @@ mod tests {
         assert_eq!(blob.len(), 12 + 12 * 5 + 28 * 4 + 8 + 4 + 16 + 4);
         assert_eq!(VectorNetwork::decode(&blob).unwrap(), net);
         assert_eq!(net.bounds(), Some((0.0, 0.0, 10.0, 10.0)));
+    }
+
+    #[test]
+    fn validate_rejects_loops_that_are_not_closed_segment_chains() {
+        let mut net = VectorNetwork {
+            vertices: vec![
+                Vertex { x: 0.0, y: 0.0 },
+                Vertex { x: 10.0, y: 0.0 },
+                Vertex { x: 10.0, y: 10.0 },
+                Vertex { x: 0.0, y: 0.0 },
+            ],
+            segments: vec![
+                Segment {
+                    start: 0,
+                    t_start: (0.0, 0.0),
+                    end: 1,
+                    t_end: (0.0, 0.0),
+                },
+                Segment {
+                    start: 1,
+                    t_start: (0.0, 0.0),
+                    end: 2,
+                    t_end: (0.0, 0.0),
+                },
+                Segment {
+                    start: 2,
+                    t_start: (0.0, 0.0),
+                    end: 3,
+                    t_end: (0.0, 0.0),
+                },
+            ],
+            regions: vec![Region {
+                winding_rule: 0,
+                loops: vec![vec![0, 1, 2]],
+            }],
+        };
+        assert!(net.validate().is_ok());
+        // A loop listing a vertex index past the segment table (the old hole
+        // bug: loop [5,6,7,8] with only 8 segments) must be rejected.
+        net.regions = vec![Region {
+            winding_rule: 1,
+            loops: vec![vec![0, 1, 2, 3]],
+        }];
+        assert!(net.validate().is_err());
+        assert!(VectorNetwork::decode(&net.encode()).is_err());
+        // An open chain is not a loop.
+        net.regions = vec![Region {
+            winding_rule: 0,
+            loops: vec![vec![0, 1]],
+        }];
+        assert!(net.validate().is_err());
+        // Even-odd clears the low bit of the region word, non-zero sets it.
+        let region_at = 12 + 12 * 4 + 28 * 3;
+        net.regions = vec![Region {
+            winding_rule: 1,
+            loops: vec![vec![0, 1, 2]],
+        }];
+        let blob = net.encode();
+        assert_eq!(u32::from_le_bytes(blob[region_at..region_at + 4].try_into().unwrap()), 0);
+        assert_eq!(VectorNetwork::decode(&blob).unwrap().regions[0].winding_rule, 1);
+        net.regions = vec![Region {
+            winding_rule: 0,
+            loops: vec![vec![0, 1, 2]],
+        }];
+        let blob = net.encode();
+        assert_eq!(u32::from_le_bytes(blob[region_at..region_at + 4].try_into().unwrap()), 1);
+        assert_eq!(VectorNetwork::decode(&blob).unwrap().regions[0].winding_rule, 0);
     }
 
     #[test]

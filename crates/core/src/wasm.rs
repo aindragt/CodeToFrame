@@ -409,13 +409,14 @@ fn element_from_json(
 
 /// `vector: { name, x, y, width, height, vertices: [[x,y],…],
 /// segments: [{ start, tStart: [x,y], end, tEnd: [x,y] }],
-/// regions: [{ windingRule: 0|1, loops: [[vertexIndex,…],…] }],
+/// regions: [{ windingRule: 0|1, loops: [[segmentIndex,…],…] }],
 /// fill, stroke, strokeWidth, strokeAlign: "center"|"inside"|"outside",
 /// strokeCap: "none"|"round"|"square", strokeJoin: "miter"|"bevel"|"round",
 /// miterLimit, dashPattern: [..], opacity }`
 ///
-/// A closed region's closing vertex is the duplicate of its first vertex, as
-/// in the wire format (see `docs/VECTOR-NODES.md`).
+/// `windingRule` 0 is non-zero, 1 even-odd. A region loop lists segment
+/// indices in traversal order and must be a closed chain (see
+/// `docs/VECTOR-NODES.md`); the wire encoder rejects anything else.
 fn vector_from_json(vec: &serde_json::Value) -> crate::Result<crate::scene::VectorSpec> {
     use crate::scene::{Region, Segment, VectorNetwork, Vertex};
     let pair = |v: &serde_json::Value, what: &str| -> crate::Result<(f32, f32)> {
@@ -1117,9 +1118,9 @@ mod tests {
                          "children": [
                            { "vector": { "name": "svg#icon1", "x": 0, "y": 0, "width": 24, "height": 24,
                                          "fill": "#336699",
-                                         "vertices": [[2,2],[22,2],[22,22],[2,22],[2,22],[2,2]],
+                                         "vertices": [[2,2],[22,2],[22,22],[2,22],[2,2]],
                                          "segments": [ { "start": 0, "end": 1 }, { "start": 1, "end": 2 },
-                                                       { "start": 2, "end": 3 }, { "start": 4, "end": 5 } ],
+                                                       { "start": 2, "end": 3 }, { "start": 3, "end": 4 } ],
                                          "regions": [ { "windingRule": 0, "loops": [[0,1,2,3]] } ] } } ] } }
           ]
         }"##;
@@ -1156,6 +1157,27 @@ mod tests {
         let json = r##"{ "elements": [ { "vector": { "name": "Bad", "vertices": [[0,0]],
                      "segments": [ { "start": 0, "end": 5 } ] } } ] }"##;
         assert!(build_from_json(json).is_err());
+    }
+
+    #[test]
+    fn json_vector_rejects_loops_that_are_not_closed_segment_chains() {
+        // Two 4-segment squares (8 segments) with the second loop listing
+        // vertex indices 5..8: segment 8 does not exist, so Figma's reader
+        // would trap on this payload. The builder must refuse it instead.
+        let json = r##"{ "elements": [ { "vector": { "name": "Hole",
+                     "fill": "#222222", "fillRule": 1,
+                     "vertices": [[3,3],[21,3],[21,21],[3,21],[3,3],[8,8],[8,16],[16,16],[16,8],[8,8]],
+                     "segments": [ { "start": 0, "end": 1 }, { "start": 1, "end": 2 },
+                                   { "start": 2, "end": 3 }, { "start": 3, "end": 4 },
+                                   { "start": 5, "end": 6 }, { "start": 6, "end": 7 },
+                                   { "start": 7, "end": 8 }, { "start": 8, "end": 9 } ],
+                     "regions": [ { "windingRule": 1, "loops": [[0,1,2,3],[5,6,7,8]] } ] } } ] }"##;
+        let err = build_from_json(json).unwrap_err();
+        assert!(err.0.contains("segment index out of range"), "unexpected error: {}", err.0);
+        // The same shape with the second loop listing its segment indices builds.
+        let ok = json.replace("[[0,1,2,3],[5,6,7,8]]", "[[0,1,2,3],[4,5,6,7]]");
+        let html = build_from_json(&ok).expect("closed segment loops must build");
+        assert!(html.contains("<!--(figma)"));
     }
 
     #[test]

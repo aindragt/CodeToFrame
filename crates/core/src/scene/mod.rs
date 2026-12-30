@@ -975,6 +975,7 @@ impl Builder {
         parent: Guid,
         nodes: &mut Vec<Message>,
     ) -> Result<Guid, Error> {
+        spec.network.validate()?;
         let blob_index = self.blobs.len();
         self.blobs.push(spec.network.encode());
         let guid = self.guid();

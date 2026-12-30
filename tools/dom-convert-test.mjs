@@ -185,6 +185,7 @@ second line
     <svg id="fb-rotate" width="16" height="16" viewBox="0 0 16 16"><rect width="16" height="16" fill="#000000" transform="rotate(45 8 8)"/></svg>
     <svg id="fb-text" width="16" height="16" viewBox="0 0 16 16"><text x="2" y="12">A</text></svg>
     <svg id="fb-mask" width="16" height="16" viewBox="0 0 16 16"><defs><clipPath id="cp"><rect width="8" height="8"/></clipPath></defs><rect width="16" height="16" fill="#000000" clip-path="url(#cp)"/></svg>
+    <svg id="fb-openfill" width="16" height="16" viewBox="0 0 16 16"><path d="M2 2 L14 2 L8 14" fill="#000000"/></svg>
   </div>
   <div id="svgraster"><img id="imgsvg" src="/icon.svg" style="width: 24px; height: 24px;"></div>
 </body></html>`;
@@ -574,17 +575,17 @@ try {
   assert(v1.fill === "#336699" && v1.width === 24 && v1.height === 24 && v1.x === 0 && v1.y === 0 &&
     icon1.width === 24 && icon1.height === 24,
     `vector child box/fill wrong: ${JSON.stringify({ v1, icon1 })}`);
-  assert(JSON.stringify(v1.vertices) === JSON.stringify([[2, 2], [22, 2], [22, 22], [2, 22], [2, 22], [2, 2]]),
+  assert(JSON.stringify(v1.vertices) === JSON.stringify([[2, 2], [22, 2], [22, 22], [2, 22], [2, 2]]),
     `vector vertices wrong: ${JSON.stringify(v1.vertices)}`);
-  assert(v1.segments.length === 4 && JSON.stringify(v1.segments) === JSON.stringify([{ start: 0, end: 1 }, { start: 1, end: 2 }, { start: 2, end: 3 }, { start: 4, end: 5 }]),
+  assert(v1.segments.length === 4 && JSON.stringify(v1.segments) === JSON.stringify([{ start: 0, end: 1 }, { start: 1, end: 2 }, { start: 2, end: 3 }, { start: 3, end: 4 }]),
     `vector segments wrong: ${JSON.stringify(v1.segments)}`);
   assert(v1.regions.length === 1 && v1.regions[0].windingRule === 0 && JSON.stringify(v1.regions[0].loops) === "[[0,1,2,3]]",
     `vector region wrong: ${JSON.stringify(v1.regions)}`);
 
   // Other inline <svg> shapes: each becomes its own vector child of an svg
   // FRAME. Curves carry relative tangents, circle/ellipse are 4 cubics,
-  // polygon/polyline stay open (no region), a hole is two loops in one
-  // even-odd region, and a translated <g> moves its children.
+  // polyline stays open (no region), a hole is two loops in one even-odd
+  // region, and a translated <g> moves its children.
   const shKids = (results.svgshapes.scene.elements[0].frame.children || []).map((c) => c.frame).filter(Boolean);
   const sh = (name) => shKids.find((k) => k.name === `svg#${name}`);
   const shVec = (name) => (sh(name).children || []).map((c) => c.vector).filter(Boolean);
@@ -596,14 +597,17 @@ try {
     curve.regions.length === 0,
     `cubic stroke-<path> wrong: ${JSON.stringify(curve)}`);
   const rectV = shVec("sh-rect")[0];
-  assert(JSON.stringify(rectV.vertices) === "[[3,4],[21,4],[21,14],[3,14],[3,14],[3,4]]" && rectV.segments.length === 4 &&
+  assert(JSON.stringify(rectV.vertices) === "[[3,4],[21,4],[21,14],[3,14],[3,4]]" && rectV.segments.length === 4 &&
+    JSON.stringify(rectV.segments.map((s) => [s.start, s.end])) === "[[0,1],[1,2],[2,3],[3,4]]" &&
     rectV.regions.length === 1 && JSON.stringify(rectV.regions[0].loops) === "[[0,1,2,3]]" && rectV.fill === "#00cc00",
     `<rect> wrong: ${JSON.stringify(rectV)}`);
   const circleV = shVec("sh-circle")[0];
   const k = Math.round(0.5522847498307936 * 8 * 100) / 100;
   assert(JSON.stringify(circleV.vertices) === JSON.stringify([[20, 12], [12, 20], [4, 12], [12, 4], [20, 12]]) &&
     circleV.segments.length === 4 && circleV.segments.every((s) => s.tStart && s.tEnd) &&
-    Math.abs(circleV.segments[0].tStart[1] - k) < 0.02 && circleV.regions.length === 1 && circleV.fill === "#0000cc",
+    JSON.stringify(circleV.segments.map((s) => [s.start, s.end])) === "[[0,1],[1,2],[2,3],[3,4]]" &&
+    Math.abs(circleV.segments[0].tStart[1] - k) < 0.02 && circleV.regions.length === 1 &&
+    JSON.stringify(circleV.regions[0].loops) === "[[0,1,2,3]]" && circleV.fill === "#0000cc",
     `<circle> wrong: ${JSON.stringify(circleV)}`);
   const lineV = shVec("sh-line")[0];
   assert(JSON.stringify(lineV.vertices) === "[[2,20],[22,4]]" && lineV.segments.length === 1 &&
@@ -611,7 +615,8 @@ try {
     lineV.stroke === "#cc00cc" && lineV.strokeWidth === 1.5 && lineV.regions.length === 0,
     `<line> wrong: ${JSON.stringify(lineV)}`);
   const polyV = shVec("sh-poly")[0];
-  assert(JSON.stringify(polyV.vertices) === "[[4,20],[12,4],[20,20],[20,20],[4,20]]" && polyV.segments.length === 3 &&
+  assert(JSON.stringify(polyV.vertices) === "[[4,20],[12,4],[20,20],[4,20]]" && polyV.segments.length === 3 &&
+    JSON.stringify(polyV.segments.map((s) => [s.start, s.end])) === "[[0,1],[1,2],[2,3]]" &&
     polyV.regions.length === 1 && JSON.stringify(polyV.regions[0].loops) === "[[0,1,2]]" && polyV.fill === "#cc8800",
     `<polygon> wrong: ${JSON.stringify(polyV)}`);
   const openV = shVec("sh-open")[0];
@@ -619,27 +624,31 @@ try {
     openV.regions.length === 0 && openV.fill === null && openV.stroke === "#0088cc",
     `<polyline> stroke wrong: ${JSON.stringify(openV)}`);
   const holeV = shVec("sh-hole")[0];
-  assert(holeV.regions.length === 2 && holeV.regions.every((r) => r.windingRule === 1) &&
-    JSON.stringify(holeV.regions[0].loops) === "[[0,1,2,3]]" && JSON.stringify(holeV.regions[1].loops) === "[[6,7,8,9]]" &&
-    holeV.vertices.length === 12 && holeV.segments.length === 8,
+  assert(holeV.regions.length === 1 && holeV.regions[0].windingRule === 1 &&
+    JSON.stringify(holeV.regions[0].loops) === "[[0,1,2,3],[4,5,6,7]]" &&
+    holeV.vertices.length === 10 && holeV.segments.length === 8 &&
+    JSON.stringify(holeV.segments.map((s) => [s.start, s.end])) === "[[0,1],[1,2],[2,3],[3,4],[5,6],[6,7],[7,8],[8,9]]",
     `even-odd hole wrong: ${JSON.stringify(holeV)}`);
   const groupVec = shVec("sh-group");
-  assert(groupVec.length === 2 && JSON.stringify(groupVec[0].vertices) === "[[2,2],[8,2],[8,8],[2,8],[2,8],[2,2]]" &&
-    JSON.stringify(groupVec[1].vertices) === "[[10,2],[16,2],[16,8],[10,8],[10,8],[10,2]]" &&
+  assert(groupVec.length === 2 && JSON.stringify(groupVec[0].vertices) === "[[2,2],[8,2],[8,8],[2,8],[2,2]]" &&
+    JSON.stringify(groupVec[1].vertices) === "[[10,2],[16,2],[16,8],[10,8],[10,2]]" &&
+    JSON.stringify(groupVec[0].segments.map((s) => [s.start, s.end])) === "[[0,1],[1,2],[2,3],[3,4]]" &&
+    JSON.stringify(groupVec[0].regions[0].loops) === "[[0,1,2,3]]" &&
     groupVec[0].fill === "#880000" && groupVec[1].fill === "#880000",
     `translated <g> wrong: ${JSON.stringify(groupVec)}`);
   assert(results.svgshapes.stats.vectors === 9 && results.svgshapes.stats.images === 0 && results.svgshapes.stats.elements === 9,
     `svg shapes stats wrong: ${JSON.stringify(results.svgshapes.stats)}`);
 
   // Anything the vector converter cannot represent exactly stays on the PNG
-  // path: element opacity, a rotated shape, <text> and a clip-path/mask.
+  // path: element opacity, a rotated shape, <text>, a clip-path/mask and a
+  // filled open subpath (SVG fills it closed but strokes it open).
   const fbKids = (results.svgfallback.scene.elements[0].frame.children || []).map((c) => c.rect).filter(Boolean);
-  for (const name of ["svg#fb-opacity", "svg#fb-rotate", "svg#fb-text", "svg#fb-mask"]) {
+  for (const name of ["svg#fb-opacity", "svg#fb-rotate", "svg#fb-text", "svg#fb-mask", "svg#fb-openfill"]) {
     const r = fbKids.find((x) => x.name === name);
     assert(r && r.layers && r.layers[0].kind === "image" && r.layers[0].width === 64 && r.layers[0].height === 64,
       `${name} must fall back to a raster: ${JSON.stringify(r)}`);
   }
-  assert(results.svgfallback.stats.vectors === 0 && results.svgfallback.stats.images === 4,
+  assert(results.svgfallback.stats.vectors === 0 && results.svgfallback.stats.images === 5,
     `fallback stats wrong: ${JSON.stringify(results.svgfallback.stats)}`);
   assert(icon2 && icon2.layers && icon2.layers[0].kind === "image" && icon2.layers[0].width === 64 && icon2.layers[0].height === 64,
     `<use> sprite icon must stay a raster: ${JSON.stringify(icon2)}`);
