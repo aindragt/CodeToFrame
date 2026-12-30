@@ -49,9 +49,12 @@ seen on that page are in
   dashed/dotted/per-side borders, mixed-colour, `double` and `outline` borders
   drawn as bar layers, multi-layer backgrounds, pseudo-element text and badges,
   and images with `object-fit` / `background-size`.
-- **Icons and logos.** Inline `<svg>` icons (Octicons, logos, badges) are
-  rasterised sharply at 4x their CSS box and become image fills; small SVG
-  images are upscaled the same way.
+- **Icons and logos.** Simple inline `<svg>` icons (solid fills and strokes:
+  paths, rects, circles, ellipses, lines, polygons, polylines, translated
+  `<g>`) become editable Figma `VECTOR` layers; complex SVGs (gradients,
+  `<use>` symbols, masks, filters, text, rotation/skew, opacity) are
+  rasterised sharply at 4x their CSS box as image fills, and small SVG images
+  are upscaled the same way.
 - **Private by design.** Conversion happens inside the tab and in a local WASM
   engine. Nothing is uploaded; fonts and images are fetched without credentials
   and embedded in the payload.
@@ -65,7 +68,8 @@ seen on that page are in
 | **Layers & layout** | Page structure as nested `FRAME` and `RECTANGLE` layers with fills, fill alpha / CSS opacity and corner radius; solid, dashed, dotted and per-side borders as strokes; mixed-colour/styles, `double`, `groove`/`ridge`/`inset`/`outset` and `outline` borders as bar layers; `::before` / `::after` pseudo-element boxes and inline generated text |
 | **Text** | Real glyph outlines in Figma `derivedTextData`; TrueType, CFF/OTF (plain and CID-keyed), `.ttc`, WOFF, WOFF2 and variable `wght` fonts; page `@font-face` matching (weight ranges, declared italics, `unicode-range`, same-origin and CORS cross-origin CSS); GPOS kerning; bundled Inter Regular/Medium/SemiBold/Bold fallback; multi-line wrapping; `<br>` line breaks; `white-space: pre` / `pre-wrap` / `pre-line` code blocks; left/center/right alignment; inline words kept in one text block |
 | **Gradients** | `linear-gradient`, `radial-gradient`, `conic-gradient`, the three `repeating-*` forms, any number of stops and per-stop alpha, colour hints, and `in <colour-space>` interpolation (`oklab`, `oklch`, `lab`, `lch`, `display-p3`, `hsl`, `hwb`, …) |
-| **Images** | `<img>`, CSS `background-image` and `content: url()`: PNG, JPEG, WebP, GIF, `data:` URLs and rasterised SVG; inline `<svg>` rasterised at 4x with computed styles, `currentColor`, `<use>` symbols and `url(#id)` gradients; `object-fit` / `background-size` (stretch, fit, cover, tile); multi-layer background stacks |
+| **Vectors** | Simple inline `<svg>` (solid fill/stroke `path`, `rect`, `circle`, `ellipse`, `line`, `polygon`, `polyline`, translated or scaled `<g>`) becomes editable `VECTOR` nodes with a vector network: straight and cubic segments, filled regions, even-odd holes, strokes with caps, joins and dash patterns |
+| **Images** | `<img>`, CSS `background-image` and `content: url()`: PNG, JPEG, WebP, GIF, `data:` URLs and rasterised SVG; complex inline `<svg>` rasterised at 4x with computed styles, `currentColor`, `<use>` symbols and `url(#id)` gradients; `object-fit` / `background-size` (stretch, fit, cover, tile); multi-layer background stacks |
 | **Effects** | Drop shadows, multiple shadows and inset shadows from `box-shadow` |
 
 Every item above was pasted into Figma Desktop and verified against the scene
@@ -76,6 +80,14 @@ pasted the same native layers:
 ![The fixture page pasted into a new design file on figma.com: layer tree with body, main, div.row and div.card, a text layer selected showing Inter typography, and the gradient card with its drop shadow on the canvas](docs/assets/figma-web-paste.png)
 
 The measurements and edge cases are in [docs/VERIFICATION.md](docs/VERIFICATION.md).
+
+v0.5.0 adds editable `VECTOR` layers: a simple inline `<svg>` is pasted as a
+Figma vector node instead of a bitmap. In a Figma Desktop paste test a fixture
+with 11 inline SVGs came out as 10 `VECTOR` nodes plus 2 raster fallbacks
+(opacity, rotation); the clipboard copy-back returned all 25 layers with every
+vector network byte-identical.
+
+![A Figma Desktop scratch file with the vector test frame selected: a title and a row of vector shapes (blue square, black arc, green rect, blue circle, magenta line, orange triangle, blue chevron, black donut, two red squares) plus two raster fallbacks (grey square, black octagon)](docs/assets/vector-nodes-figma.png)
 
 ## How it works
 
@@ -169,7 +181,9 @@ both themes: [docs/assets/popup-states.png](docs/assets/popup-states.png).*
 - **Pseudo-elements** (`::before` / `::after`): inline generated text is folded
   into the host's text layer; positioned or block pseudos become child layers
   with their background, border, shadow, text or `content: url()` image.
-- **Icons** come out as sharp bitmap image fills, not editable vectors yet.
+- **Icons** with a simple shape (solid fill/stroke) become editable `VECTOR`
+  layers; anything more complex (gradients, `<use>`, masks, filters, text,
+  rotation/skew, opacity) comes out as a sharp 4x bitmap image fill.
 - **System fonts.** Fonts the page uses without an `@font-face` rule (a locally
   installed font such as GitHub's `Mona Sans VF`) cannot be read by an
   extension, so that text falls back to bundled Inter and may wrap differently.
@@ -196,9 +210,14 @@ both themes: [docs/assets/popup-states.png](docs/assets/popup-states.png).*
   not drawn.
 - **Pseudo-elements.** Only `::before` and `::after`; `content: counter()` is
   not evaluated, and folded inline pseudo text shares the host's text style.
-- **Icons.** Inline `<svg>` is rasterised to a PNG image fill at 4x its CSS box
-  (max 1024 px), not converted to vector nodes; external SVG sprites referenced
-  by `<use href="file.svg#id">` are not fetched.
+- **Icons.** Simple inline `<svg>` shapes (solid fill/stroke paths, rects,
+  circles, ellipses, lines, polygons, polylines, translated or scaled `<g>`)
+  become `VECTOR` nodes. Gradients and pattern paints, `<use>`, `<text>`,
+  `<image>`, opacity below 1, rotation/skew or non-uniform transforms,
+  masks/clip paths/filters, filled open subpaths and more than 24 shapes per
+  SVG fall back to a PNG image fill rasterised at 4x the CSS box (max 1024
+  px). External SVG sprites referenced by `<use href="file.svg#id">` are not
+  fetched.
 - **Images and CSS.** Same-origin, `data:` and CORS-enabled URLs only (up to
   120 images, 4 MB each, 16 MB total; up to 150 inline SVGs). Small external
   SVG images are upscaled up to 4x (longest side target 128 px). CSS filters,
@@ -239,13 +258,17 @@ and the popup button, and decodes the resulting clipboard payload. See
   it is built this way
 - [docs/VERIFICATION.md](docs/VERIFICATION.md) — feature verification matrix,
   measurements and detailed limits
+- [docs/VECTOR-NODES.md](docs/VECTOR-NODES.md) — `VECTOR` node schema,
+  `vectorNetworkBlob` wire format and the Figma Desktop paste proof
 - [docs/brand/README.md](docs/brand/README.md) — logo files, colour palette and
   usage rules
 - [spikes/clipboard-dump/STATUS-PASTE.md](spikes/clipboard-dump/STATUS-PASTE.md)
   — raw proof log from Figma Desktop and Figma in the browser
-- [docs/releases/v0.4.0.md](docs/releases/v0.4.0.md) - release notes (capture
+- [docs/releases/v0.5.0.md](docs/releases/v0.5.0.md) - release notes (editable
+  `VECTOR` nodes for simple inline SVG icons);
+  [v0.4.0](docs/releases/v0.4.0.md) - capture
   completeness: inline SVG icons, pseudo-elements, border bars and outlines,
-  `<br>` / `pre` text, 2000 elements / 48 levels);
+  `<br>` / `pre` text, 2000 elements / 48 levels;
   [v0.3.3](docs/releases/v0.3.3.md) - popup UI redesign, light and dark;
   [v0.3.2](docs/releases/v0.3.2.md) - real-site proof, hidden-text fix,
   transparent vector icons; [v0.3.1](docs/releases/v0.3.1.md) - brand identity

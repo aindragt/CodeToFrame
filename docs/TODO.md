@@ -5,6 +5,26 @@ which release) when it ships.
 
 ## Done
 
+- **True vector nodes for inline SVG icons - shipped in v0.5.0, proven in
+  Figma Desktop.** A simple inline `<svg>` becomes editable `VECTOR` nodes:
+  `extension/dom-to-scene.js` converts `path`/`rect`/`circle`/`ellipse`/
+  `line`/`polygon`/`polyline`/translated-or-scaled `<g>` shapes with solid
+  fill/stroke to a `vectorNetworkBlob` (`svgVectorLayers`, `opsToNetwork`),
+  emitted as `vector` children of the `<svg>` box's `FRAME`; gradients,
+  `<use>`, `<text>`, `<image>`, opacity, rotation/skew, clip-path/mask/filter,
+  filled open subpaths and other complex SVGs keep the 4x PNG fill.
+  `crates/core/src/scene/vector.rs` encodes/decodes the blob and validates
+  every network before it is emitted, `scene/mod.rs` `emit_vector` clones
+  `Templates::node("VECTOR")`, and `wasm.rs` accepts a `vector` scene element.
+  The wire format was corrected against a Figma Desktop SVG-text paste: region
+  loops list **segment indices** (not vertex indices) and the region word is
+  `styleID << 1 | windingBit` with `1` = non-zero, `0` = even-odd. Proof
+  (2026-12-30, new scratch `Untitled` file): fixture with 11 inline SVGs ->
+  25 layers (12 `FRAME`, 1 `TEXT`, 10 `VECTOR`, 2 `ROUNDED_RECTANGLE`
+  fallbacks), paste + copy-back 25/25 identical, all 10 network blobs
+  byte-identical (incl. the two-loop even-odd hole). Tests: 39 wasm-feature
+  unit tests, the workspace tests, `tools/dom-convert-test.mjs`, e2e. Details
+  in [VECTOR-NODES.md](VECTOR-NODES.md).
 - **Capture completeness - shipped in v0.4.0.** On the live GitHub page the
   capture went from 202 to 1015 `nodeChanges` (1013 layers: 620 `FRAME`,
   316 `TEXT`, 77 `ROUNDED_RECTANGLE`, 63 image fills, 11,679 text characters;
@@ -51,21 +71,16 @@ which release) when it ships.
 
 ## Open follow-ups
 
-- **True vector nodes for inline SVG icons — shipped in v0.5.0 (Figma paste
-  not yet verified).** A simple inline `<svg>` becomes editable `VECTOR`
-  nodes: `extension/dom-to-scene.js` converts `path`/`rect`/`circle`/`ellipse`/
-  `line`/`polygon`/`polyline`/`<g>` shapes with solid fill/stroke to a
-  `vectorNetworkBlob` (`svgVectorLayers`, `opsToNetwork`), emitted as `vector`
-  children of the `<svg>` box's `FRAME`; gradients, `<use>`, `<text>`,
-  `<image>`, opacity, rotation/skew, clip-path/mask/filter and other complex
-  SVGs keep the 4x PNG fill. `crates/core/src/scene/vector.rs` encodes/decodes
-  the blob, `scene/mod.rs` `emit_vector` clones `Templates::node("VECTOR")`,
-  and `wasm.rs` accepts a `vector` scene element. Verified by unit tests
-  (`tools/dom-convert-test.mjs`, 37 wasm/core tests, e2e) and by decoding the
-  real converter output: one `VECTOR` node with a 228-byte blob. Open: paste
-  a VECTOR payload in Figma Desktop and copy it back; vertex/segment `flag`=0
-  and `normalizedSize` `{0,0}` are still from the single known sample. Details
-  in [VECTOR-NODES.md](VECTOR-NODES.md).
+- **v0.5.0 converter on the live GitHub page and Figma Web.** The live-site
+  numbers in VERIFICATION.md are the v0.4.0 capture (all icons raster); the
+  v0.5.0 converter was proven on the 11-SVG fixture in Figma Desktop only.
+  Re-capture `github.com/aindragt/CodeToFrame` to count how many Octicons now
+  come out as `VECTOR` nodes, and spot-check a VECTOR payload on `figma.com`
+  (needs the manual sign-in described below).
+- **Vector coverage beyond simple SVGs.** `<use>` symbols, gradient/pattern
+  paints, rotate/skew or non-uniform transforms, opacity < 1, masks/clip
+  paths/filters, filled open subpaths and more than 24 shapes per SVG still
+  fall back to the 4x PNG fill.
 - **Pseudo-element counters and `content: url()` SVG sprites.** `counter()` /
   `counters()` are not evaluated, and external `<use href="file.svg#id">`
   sprites are not fetched. `outline-style: auto` focus rings are skipped.

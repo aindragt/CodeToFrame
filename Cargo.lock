@@ -102,14 +102,14 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "codeframe-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "codeframe-core",
 ]
 
 [[package]]
 name = "codeframe-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "flate2",
  "serde_json",

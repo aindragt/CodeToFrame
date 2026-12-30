@@ -23,6 +23,7 @@ in Figma in the browser (`figma.com`); see
 | Hidden and visually hidden content (`display:none`, `visibility:hidden`, `opacity:0`, `<script>` JSON payloads, `sr-only` 1x1 clip-rect / `clip-path` labels) | fixed in v0.3.2; unit cases in `tools/dom-convert-test.mjs`, real page re-checked on github.com (12 junk text layers before, 0 leak markers after; see [Real site](#real-site-githubcomaindragtcodetoframe) and `STATUS-PASTE.md`) |
 | Real site: live `github.com/aindragt/CodeToFrame` captured by the unpacked extension, pasted into a new Figma Desktop file | proven, measured (v0.3.2: 200 layers pasted, 200/200 identical in the clipboard copy-back: 136 `FRAME`, 56 `TEXT`, 8 `ROUNDED_RECTANGLE`; v0.4.0, first run: 1013 layers pasted, 1013/1013 identical; v0.4.0 re-run after the page grew: 1110 layers - 667 `FRAME`, 364 `TEXT`, 79 `ROUNDED_RECTANGLE`, 63 `IMAGE` fills with the same 42 hashes, 88 strokes, 13 shadows, 14,053 characters of text - 1110/1110 identical in the clipboard copy-back; see [Real site](#real-site-githubcomaindragtcodetoframe)) |
 | Capture completeness (v0.4.0): inline `<svg>` icons rasterised at 4x (computed styles, `currentColor`, `<use>` symbols, `url(#id)` gradients), `::before`/`::after` text and boxes, mixed-colour / `double` / `outline` border bars, `<br>` and `pre` text, 2000-element / 48-level limits | proven in Chrome 159 (unit cases in `tools/dom-convert-test.mjs`; pixels sampled from the rasterised PNGs for `currentColor`, `<use>` and gradient fills) and on the live GitHub page (202 -> 1015 `nodeChanges` on the first run, 1112 on the re-run, 72/576 -> 563/576 and 623/636 visible text tokens, paste + copy-back 1013/1013 and 1110/1110 identical; see [Real site](#real-site-githubcomaindragtcodetoframe)) |
+| Vector nodes (v0.5.0): a simple inline `<svg>` (solid fill/stroke paths, rects, circles, ellipses, lines, polygons, polylines, translated `<g>`) becomes editable `VECTOR` node(s) with a `vectorNetworkBlob`; everything else stays a 4x raster image fill | proven in Figma Desktop, measured (fixture with 11 inline SVGs -> 25 layers: 12 `FRAME`, 1 `TEXT`, 10 `VECTOR`, 2 `ROUNDED_RECTANGLE` fallbacks; paste into a new scratch file + copy-back 25/25 identical, all 10 network blobs byte-identical incl. the two-loop even-odd hole; see [Vector nodes](#vector-nodes-v050)) |
 | Extension popup UI: idle, capturing, success, truncated and error states, light and dark, 360 px and 320 px | fixed in v0.3.3, copy updated in v0.4.0; driven in Chrome 159 with the unpacked extension (real fixture captures `19 elemen / 11 teks / 2 kotak`; a page with 2150 extra tiles shows `2002 / 4 / 1995` plus the amber `Hasil terpotong. Halaman melewati batas 2000 elemen atau 48 level` block; the popup's own tab triggers the unsupported-page error; every visible text node measured >= 4.5 : 1 in both themes, min 5.10 : 1 light / 4.81 : 1 dark hover; no horizontal overflow at 320 px; `npm run test:e2e` still passes through the real popup button). See [Popup UI](#popup-ui) |
 | Kerning from `GPOS` (`kern` feature: PairPos formats 1 and 2, extension lookups) and the legacy `kern` table (format 0) | proven in Figma, measured (bundled Inter pairs match Chrome/HarfBuzz exactly; `AVATAR To` glyph x 0/49.727/99.453/147.852/192.695/247.891/321.875/367.266; Figma ink width 510 vs Chrome 511 px, unkerned 549; see `STATUS-PASTE.md`) |
 | Bundled Inter weights: Regular, Medium, SemiBold, Bold | proven |
@@ -216,7 +217,9 @@ and the same 42 unique PNG hashes.
   not load: 3 `avatars.githubusercontent.com` avatar sizes and 2
   `camo.githubusercontent.com` README images refuse CORS, so they are skipped
   and counted in `stats.imagesSkipped`. Icons are PNG image fills at 4x, not
-  vector nodes. In the README render of the copy-back some file-table commit
+  vector nodes (the v0.4.0 converter; v0.5.0 turns simple inline SVGs into
+  `VECTOR` nodes - see [Vector nodes](#vector-nodes-v050)). In the README
+  render of the copy-back some file-table commit
   messages run into the date column: the text layer is 474 px wide (the
   browser's own width for a 14 px Inter line with -1.8 px tracking), while the
   desktop renderer here used wider system Segoe UI glyphs; Figma's own canvas
@@ -245,6 +248,61 @@ and the same 42 unique PNG hashes.
   63, 88 stroke nodes, 13 effects, the same fonts and image hashes).
   This proves the payload Figma receives is well-formed and lossless through
   the encoder; it does not replace a real paste in Figma Web.
+
+## Vector nodes (v0.5.0)
+
+On 2026-12-30 the v0.5.0 converter was pasted into a **new** scratch Figma
+Desktop file (`Untitled`, Drafts/Free; the team files `PBL` and
+`UAS - Indra Pramudya` were not touched) and copied back. The fixture is a
+384 x 72 `div#vecfig` with a title and a row of 11 inline `<svg>`: nine simple
+ones (`icon1` filled path, `sh-curve` cubic stroke with a round cap, `sh-rect`,
+`sh-circle`, `sh-line`, `sh-poly` polygon, `sh-open` open polyline,
+`sh-hole` even-odd donut, `sh-group` translated `<g>` with two rects) and two
+fallback ones (`fb-opacity` opacity 0.5, `fb-rotate` rotated rect). It was
+captured by the real `dom-to-scene.js` (`captureScene`) and built into the
+clipboard payload by the wasm engine.
+
+- **Payload:** 27 `nodeChanges` = 25 layers: `FRAME` 12, `TEXT` 1, `VECTOR`
+  10, `ROUNDED_RECTANGLE` 2; 33 blobs. `stats`: 14 elements, 10 vectors, 2
+  images (the two fallback SVGs stay 4x PNG image fills).
+- **Paste and copy-back:** `Ctrl+V`, then `Ctrl+A` + `Ctrl+C` returned 28
+  `nodeChanges` = the same 25 layers plus `DOCUMENT`, the page `CANVAS` and
+  `Internal Only Canvas`. Compared node by node: 0 differences in type, name,
+  depth, size, fill paints, stroke paints and `strokeWeight`; all 10 `VECTOR`
+  blobs came back **byte-identical** (216 B `icon1`/`sh-rect`/`sh-circle`/
+  `sh-group` x2, 68 B `sh-curve`/`sh-line`, 172 B `sh-poly`, 108 B `sh-open`,
+  408 B `sh-hole`). Figma does not re-fit size or transform and keeps
+  `normalizedSize {0,0}`.
+- **What the blobs encode:** the filled shapes carry one region with word 1
+  (non-zero) and a loop of segment indices (`[0,1,2,3]`; triangle
+  `[0,1,2]`); `sh-curve` (2 vertices, 1 cubic segment, `strokeCap` ROUND,
+  weight 2), `sh-line` (weight 1.5) and `sh-open` (3 vertices, 2 segments) are
+  stroke-only networks with 0 regions; `sh-hole` has 10 vertices, 8 segments
+  and one region with word 0 (even-odd) and two loops of segment indices,
+  `[0,1,2,3]` and `[4,5,6,7]`.
+- **Screenshot:** [`assets/vector-nodes-figma.png`](assets/vector-nodes-figma.png)
+  - the scratch file with `div#vecfig` (384 x 72) selected: title, blue square,
+  round-capped black arc, green rect, blue circle, magenta line, orange
+  triangle, blue chevron, black donut, two red squares, grey 50 % square and
+  black rotated octagon (the two raster fallbacks).
+- **Crash found and fixed on the way.** The first full payload crashed Figma
+  Desktop on paste ("Something went wrong", Error ID
+  `1ef9380127c6486497d3dec2071f2d5e`). Bisecting: a single filled square
+  pasted and came back as a `VECTOR` node; curve + rect + circle pasted; the
+  even-odd donut alone crashed (`c44111175e4f477a99e944dd3c5178bb`). Pasting
+  the donut as plain SVG text into Figma and copying it back showed the region
+  loops list **segment indices** (not vertex indices) and the region word's
+  low bit is `1` for non-zero, `0` for even-odd (the inverse of the kiwi
+  `WindingRule` enum). `opsToNetwork` now emits segment-index loops, the
+  encoder packs the bit correctly, and `VectorNetwork::validate` rejects
+  out-of-range indices and loops that are not closed chains of segments
+  before a blob is emitted. After the fix the donut alone pasted and copied
+  back byte-identical, then the full payload did. Details and the wire format:
+  [VECTOR-NODES.md](VECTOR-NODES.md).
+- **Not proven:** editing a vector network interactively in the Figma UI;
+  Figma in the browser with a VECTOR payload; a live GitHub re-capture with
+  the v0.5.0 converter (the v0.4.0 live numbers above were measured with the
+  converter that rasterised every icon).
 
 ## Popup UI
 
@@ -475,7 +533,9 @@ Two rules that came out of getting the measurement wrong first:
   dasharray/dashoffset/miterlimit, opacity, visibility, clip-rule, stop-color,
   stop-opacity, color, paint-order, vector-effect, shape-rendering, text-anchor,
   dominant-baseline, font properties, letter-spacing), and drawn to a canvas
-  through a blob URL at 4x its CSS box (longest side capped at 1024 px). Fill,
+  through a blob URL at 4x its CSS box (longest side capped at 1024 px). This
+  raster path is the fallback since v0.5.0: the converter first tries the
+  vector path described under *Vector nodes* below. Fill,
   stroke, opacity, stop and vector-effect are baked on `<defs>`/`<symbol>`
   contents and copied `<use>` targets; inherited paint is left to flow from the
   `<use>` that instantiates them. `<use href="#id">` / `xlink:href` targets are
@@ -489,6 +549,32 @@ Two rules that came out of getting the measurement wrong first:
   are never walked as boxes. Unit pixels in `tools/dom-convert-test.mjs`:
   `currentColor` fill `51,102,153,255`, a `<use>` symbol from a hidden sprite
   `204,0,0,255`, and an internal `url(#g1)` linear gradient at 96x96 / 64x64.
+- **Vector nodes.** Since v0.5.0 a simple inline `<svg>` does not go to the
+  canvas: `svgVectorLayers()` turns its painted shapes into `vector` children
+  of the `<svg>` box's `FRAME` (`VECTOR` nodes with a `vectorNetworkBlob`).
+  Shapes: `path` (`M L H V C S Q T A Z`, absolute/relative, arcs → cubics),
+  `rect` (rounded corners via the kappa constant), `circle`, `ellipse`,
+  `line`, `polygon`, `polyline`, nested `<g>` with translate/scale only.
+  Coordinates are CSS px inside the icon box. Each closed subpath becomes a
+  loop of **segment indices**; all loops of a shape form one region
+  (`fill-rule="evenodd"` → region word 0, otherwise word 1 = non-zero); open
+  subpaths keep segments only (stroke). The wire format (region word
+  `styleID << 1 | windingBit`, loops = segment indices, trailing zero word)
+  was confirmed against a Figma Desktop SVG-text paste and a full paste +
+  copy-back (see [Vector nodes](#vector-nodes-v050) and
+  [VECTOR-NODES.md](VECTOR-NODES.md)). The encoder validates every network
+  before emitting it: segment vertices in range, loop indices in range, and
+  each loop a closed chain of segments (joints compared by vertex position, so
+  a duplicated closing vertex is accepted). Fallback to the 4x raster (returns
+  `null`): `url(` paints (gradients/patterns), `<use>`, `<text>`, `<image>`,
+  opacity < 1 on the root/group/shape, rotate/skew or non-uniform transforms,
+  non-`<g>` containers, `clip-path`, `mask`, `filter`, more than 24 shapes, a
+  filled open subpath (SVG fills it closed but strokes it open), unparseable
+  path data. Unit cases in `tools/dom-convert-test.mjs`: `#svgwrap` (one
+  vector + two raster icons), `#svgshapes` (9 vectors), `#svgfallback`
+  (5 raster cases). Measured in Figma Desktop: fixture payload 25 layers
+  (12 `FRAME`, 1 `TEXT`, 10 `VECTOR`, 2 `ROUNDED_RECTANGLE`), copy-back 25/25
+  identical, 10/10 blobs byte-identical.
 - **Pseudo-elements.** `::before` and `::after` are read from
   `getComputedStyle(el, pseudo)`. Inline-display pseudos whose `content` yields
   text are folded into the host's text run in reading order (`>> Hello`,

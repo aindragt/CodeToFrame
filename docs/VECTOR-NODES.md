@@ -1,12 +1,11 @@
 # Vector nodes for inline SVG icons
 
-Status: shipped in the working tree for v0.5.0 (2026-12-30). A simple inline
-`<svg>` now becomes an editable `VECTOR` node (a `vector` child of the `<svg>`
-box's `FRAME`); the 4x PNG image fill remains the fallback for anything the
-converter cannot represent exactly. **Figma Desktop/Web paste of a VECTOR
-payload has not been done yet**, so the notes below are schema/wire-format and
-unit-test evidence only, not a Figma render. They record what the fig-kiwi
-schema and a real Figma payload say a `VECTOR` node needs.
+Status: shipped in v0.5.0 (2026-12-30) and **proven in Figma Desktop**. A simple
+inline `<svg>` becomes editable `VECTOR` node(s) (a `vector` child of the
+`<svg>` box's `FRAME`); the 4x PNG image fill remains the fallback for anything
+the converter cannot represent exactly. Pasting the fixture payload into a new
+scratch Figma Desktop file and copying it back returned all 10 `VECTOR` nodes
+with byte-identical `vectorNetworkBlob`s — see [Proof](#proof-figma-desktop).
 
 ## Where the schema lives
 
@@ -62,14 +61,13 @@ u32 segmentCount (16)
 u32 regionCount  (1)
 
 vertex[vertexCount]        12 bytes each, starting at 12:
-    u32 flag        (0 for every vertex in the sample; not yet identified —
-                     could be a vertex type or padding)
+    u32 styleID     (0 = no style override)
     f32 x           (0.101 .. 6.631 — node-local px, same units as `size`)
     f32 y           (0.101 .. 6.631)
   ends at 12 + 12*17 = 216
 
 segment[segmentCount]      28 bytes each, starting at 216:
-    u32 flag        (0 for every segment)
+    u32 styleID     (0)
     u32 startVertex (0..15)
     f32 tStartX     (-0.148 .. 0.148)  tangent at the start vertex,
     f32 tStartY                        relative to that vertex, same px units
@@ -79,12 +77,12 @@ segment[segmentCount]      28 bytes each, starting at 216:
   ends at 216 + 28*16 = 664
 
 region[regionCount]        starting at 664:
-    u32 windingRule (1 = ODD)
+    u32 (styleID << 1) | windingBit   (styleID 0; bit 1 = NONZERO, 0 = EVENODD)
     u32 loopCount   (1)
     loop[loopCount]:
-        u32 vertexCount (16)
-        u32 vertexIndex[vertexCount]  (0,1,2,…,15 — the closing vertex 16 is
-                                        the duplicate of vertex 0 and is not listed)
+        u32 segCount (16)
+        u32 segIndex[segCount]  (0,1,2,…,15 — indices into the segment table,
+                                 in traversal order)
   ends at 740
 
 u32 0   (trailing word, 4 bytes)
@@ -95,6 +93,28 @@ Cubic control points are `p0 + (tStartX, tStartY)` and
 multiplied by `size` (multiplying produced nonsense coordinates, see below).
 A segment with both tangents zero is a straight line.
 
+**Loops list segment indices, not vertex indices.** Each loop is a closed
+chain of segments. In the fixture sample the 16 segments are
+`v0→v1, v1→v2, …, v15→v16` where `v16 == v0` (the closing vertex is
+duplicated, which is why `vertexCount` is 17, not 16), so segment `i` runs from
+vertex `i` to vertex `i+1` and the loop's numbers `0..15` happen to equal the
+vertex indices. That coincidence only holds for one loop of straight segments
+starting at vertex 0. Figma's own SVG paste of a donut
+(`M3 3h18v18H3z M8 8v8h8V8z`, `fill-rule="evenodd"`) comes back as 8 vertices,
+8 segments and **one** region with word `0` (even-odd) and two loops,
+`[[0,1,2,3],[4,5,6,7]]` — the outer and the inner loop's segment indices — and
+no duplicated vertex (segment 3 is `3→0`). A second loop that lists vertex
+indices (`[5,6,7,8]` when only segments 0..7 exist) is out of range and makes
+Figma Desktop crash on paste.
+
+The region word packs the style override id in the upper bits and the winding
+in bit 0: **`1` = NONZERO, `0` = EVENODD** — the opposite of the kiwi
+`WindingRule` enum (`NONZERO=0`, `ODD=1`), so the encoder flips it. A
+single-loop shape fills the same under either rule, which is why the inverted
+bit went unnoticed until the two-loop hole was tried. The layout was
+cross-checked against independent public decoders (openfig-core, craft-libs,
+open-pencil, kalka, grida) and confirmed by the Figma Desktop copy-back below.
+
 Things that are easy to get wrong:
 
 - The header is **three** words (12 bytes), not four. An earlier attempt with a
@@ -102,17 +122,17 @@ Things that are easy to get wrong:
   them (which looks like a thin vertical bar).
 - The segment area starts at `12 + 12*vertexCount`. With the 3-word header,
   `(664 - 216) / 16 = 28` exactly; a 4-word header gives 27.75 and is wrong.
-- The region loop lists vertices `0..15`; the 16 segments are
-  `v0→v1, v1→v2, …, v15→v16` where `v16 == v0` (the closing vertex is
-  duplicated, which is why `vertexCount` is 17, not 16). The loop's index
-  order therefore is the region's traversal order.
-- The segment direction in the blob matches the loop direction (`startVertex
-  → endVertex`); segment `i` starts at `loop[i]` and ends at `loop[i+1]`.
-  Sanity check: `seg 0 = {start: 0, end: 1}`, `seg 1 = {start: 1, end: 2}`,
-  … `seg 15 = {start: 15, end: 16}`, and region loop = `0..15`.
-- `normalizedSize` is `{0, 0}` on this node and was not needed to place the
-  vertices; it is likely only meaningful for scaled instances. Leave it
-  `{0, 0}` until a real case shows otherwise.
+- A region loop lists **segment** indices; the fixture's `0..15` match the
+  vertex indices only because segment `i` starts at vertex `i`. Loops of a
+  multi-loop region after the first one (and any subpath that does not start
+  at vertex 0) would be wrong if read as vertex indices.
+- The winding bit in the region word is inverted relative to the kiwi
+  `WindingRule` enum: bit 1 = non-zero, bit 0 = even-odd.
+- The vertex and segment leading word is a styleID (0 = none); it is not a
+  flag or padding.
+- `normalizedSize` is `{0, 0}` on the fixture node and Figma keeps `{0, 0}`
+  through paste and copy-back; Figma's own SVG paste carries `{18, 18}` (the
+  node size). `{0, 0}` is accepted and needs no fix-up.
 
 ## Sanity check
 
@@ -132,7 +152,7 @@ L3.366 2.836 L0.631 0.101 Z
 
 - A payload decoded from the real converter output (`#svgwrap` in
   `tools/dom-convert-test.mjs`) contains one `VECTOR` node (`type=6`,
-  `vectorData.vectorNetworkBlob` → a 228-byte blob with header `6, 4, 1`,
+  `vectorData.vectorNetworkBlob` → a 216-byte blob with header `5, 4, 1`,
   trailing `0`) inside a `FRAME` named `svg#icon1`; icon2 (`<use>`) and icon3
   (gradient `url(#…)`) stay `ROUNDED_RECTANGLE` image fills.
 - `extension/dom-to-scene.js`:
@@ -145,8 +165,11 @@ L3.366 2.836 L0.631 0.101 Z
     CSS px inside the icon box.
   - `opsToNetwork` closes each subpath with a duplicate vertex only when the
     last point is not already the first; zero-length `L` and no-op `C` are
-    skipped; closed subpaths become a region loop, open ones stroke only;
-    `fill-rule="evenodd"` becomes `windingRule: 1`.
+    skipped; each closed subpath's **segment indices** become one loop, all
+    loops of the shape form one region, and `fill-rule="evenodd"` becomes
+    `windingRule: 1` (encoded as region word 0). Open subpaths keep segments
+    only (stroke); an open subpath with area in a filled shape increments
+    `out.openRuns` and the caller falls back to the raster.
   - The `sceneFromElement` svg branch (~3720) emits the `<svg>` box as a
     `FRAME` (fill/border/shadow of the element) whose `children` are the
     `vector` nodes; `stats.vectors` counts them.
@@ -154,10 +177,14 @@ L3.366 2.836 L0.631 0.101 Z
     (gradients/patterns), `<use>`, `<text>`, `<image>`, any skip-listed tag
     except `<defs>` (skipped silently), opacity < 1 on the root/group/shape,
     rotated/skewed/non-uniform transforms, non-`<g>` containers, clip-path,
-    mask, filter, >24 shapes, unparseable path data.
-- `crates/core/src/scene/vector.rs`: `encode_vector_network` /
-  `decode_vector_network` (inverse of the layout above) and bounds; unit tests
-  round-trip a square and reject truncated/out-of-range blobs.
+    mask, filter, >24 shapes, a filled open subpath, unparseable path data.
+- `crates/core/src/scene/vector.rs`: `VectorNetwork::encode` / `decode` /
+  `validate`. `validate` rejects segments whose vertex is out of range, loops
+  that list a segment index out of range, and loops that are not a closed
+  chain of segments (joints are compared by vertex position so the closing
+  duplicate is fine); `decode` validates too. `scene/mod.rs` `emit_vector`
+  calls `validate()` before pushing the blob, so a bad network is an error
+  instead of a payload that crashes Figma.
 - `crates/core/src/scene/mod.rs`: `Element::Vector(VectorSpec)` +
   `emit_vector` (~972): clones `Templates::node("VECTOR")`, sets size,
   transform, name, `fillPaints`/`strokePaints` (SOLID with opacity),
@@ -170,15 +197,76 @@ L3.366 2.836 L0.631 0.101 Z
   element kind (documented at `build_from_json` ~212). Tests:
   `json_vector_element_becomes_a_vector_node_with_a_network_blob`,
   `json_vector_is_a_child_of_its_svg_frame`,
-  `json_vector_element_without_vertices_is_an_error`.
-- Tests: `tools/dom-convert-test.mjs` asserts the `#svgwrap` icon1 vector,
-  icon2/icon3 raster fallbacks, `#svgshapes` (cubic, rect, circle, line,
-  polygon, polyline, even-odd hole, translated `<g>`) and `#svgfallback`
-  (opacity, rotated, `<text>`, clip-path stay PNG); `cargo test` (37 wasm/core
-  tests) and `npm run test:e2e` pass.
-- Not yet done: paste a VECTOR payload in Figma Desktop and copy it back
-  (node count + screenshot). Vertex/segment `flag` = 0 and `normalizedSize`
-  `{0,0}` are from the only known sample and unverified against Figma.
+  `json_vector_element_without_vertices_is_an_error`,
+  `json_vector_rejects_loops_that_are_not_closed_segment_chains`.
+- Tests: `tools/dom-convert-test.mjs` asserts the `#svgwrap` icon1 vector
+  (vertices `[[2,2],[22,2],[22,22],[2,22],[2,2]]`, segments `0→1 … 3→4`,
+  loop `[[0,1,2,3]]`), icon2/icon3 raster fallbacks, `#svgshapes` (9 vectors:
+  cubic stroke with round cap, rect, circle from 4 cubics, line, polygon,
+  polyline, even-odd hole with loops `[[0,1,2,3],[4,5,6,7]]` over 10 vertices /
+  8 segments, translated `<g>` with two rects) and `#svgfallback` (opacity,
+  rotated, `<text>`, clip-path, filled open subpath stay PNG: 0 vectors,
+  5 images); `cargo test` (39 wasm-feature unit tests in `codeframe-core`,
+  the rest of the workspace) and `npm run test:e2e` pass.
+
+## Proof (Figma Desktop)
+
+2026-12-30, Figma Desktop on Windows, a new scratch `Untitled` file
+(Drafts/Free); the team files `PBL` and `UAS - Indra Pramudya` were not touched.
+
+- **Fixture.** A 384×72 `div#vecfig` (360 px + 12 px padding) with a title and
+  a row of 11 inline `<svg>`: nine simple ones — `icon1` (filled path),
+  `sh-curve` (cubic stroke, round cap), `sh-rect`, `sh-circle`, `sh-line`,
+  `sh-poly` (polygon), `sh-open` (open polyline stroke), `sh-hole` (even-odd
+  donut), `sh-group` (translated `<g>` with two rects) — and two fallback ones
+  (`fb-opacity`, `fb-rotate`). Captured by the real `dom-to-scene.js`
+  (`captureScene`), scene JSON built into the clipboard payload by the wasm
+  engine.
+- **Payload.** 27 `nodeChanges` = 25 layers: `FRAME` 12, `TEXT` 1, `VECTOR`
+  10, `ROUNDED_RECTANGLE` 2; 33 blobs. `stats`: 14 elements, 10 vectors, 2
+  images.
+- **Paste + copy-back.** `Ctrl+V` into the fresh file, then `Ctrl+A` +
+  `Ctrl+C`: Figma returned 28 `nodeChanges` = the same 25 layers plus
+  `DOCUMENT`, the page `CANVAS` and `Internal Only Canvas`. Compared node by
+  node: 0 differences in type, name, depth, size, fill paints, stroke paints
+  and `strokeWeight`; all 10 `VECTOR` blobs came back **byte-identical**
+  (Figma does not re-fit size or transform, and keeps `normalizedSize {0,0}`).
+- **Screenshot:** [`assets/vector-nodes-figma.png`](assets/vector-nodes-figma.png)
+  — the scratch file with `div#vecfig` (384 × 72) selected: title, then the
+  blue filled square, round-capped black arc, green rect, blue circle, magenta
+  line, orange triangle, blue chevron, black donut, two red squares, and the
+  two raster fallbacks (grey 50 % square, black rotated octagon).
+
+| VECTOR | blob | vertices / segments / regions | region encoding |
+|---|---|---|---|
+| `svg#icon1` | 216 B | 5 / 4 / 1 | word 1 (non-zero), loop `[0,1,2,3]` |
+| `svg#sh-curve` | 68 B | 2 / 1 / 0 | stroke only, weight 2, cap ROUND |
+| `svg#sh-rect` | 216 B | 5 / 4 / 1 | word 1, loop `[0,1,2,3]` |
+| `svg#sh-circle` | 216 B | 5 / 4 / 1 | word 1, loop `[0,1,2,3]`, 4 cubic segments |
+| `svg#sh-line` | 68 B | 2 / 1 / 0 | stroke weight 1.5, cap NONE |
+| `svg#sh-poly` | 172 B | 4 / 3 / 1 | word 1, loop `[0,1,2]` |
+| `svg#sh-open` | 108 B | 3 / 2 / 0 | stroke only, weight 2 |
+| `svg#sh-hole` | 408 B | 10 / 8 / 1 | word 0 (even-odd), loops `[0,1,2,3]`, `[4,5,6,7]` |
+| `svg#sh-group` (×2) | 216 B | 5 / 4 / 1 | word 1, loop `[0,1,2,3]` |
+
+**Bisect before the fix (why the first attempt crashed).** The first full
+payload crashed Figma Desktop on paste ("Something went wrong", Error ID
+`1ef9380127c6486497d3dec2071f2d5e`). Splitting it: a single filled square
+pasted and came back as a `VECTOR` node; curve + rect + circle pasted; the
+even-odd donut alone crashed (`c44111175e4f477a99e944dd3c5178bb`). Pasting the
+donut as plain SVG text into Figma and copying it back showed the two loop
+indices are segment indices and the region word bit is inverted relative to
+the kiwi enum (see the wire format above). After the fix the donut alone
+pasted (copy-back blob identical), then the full payload did. The single-loop
+shapes had passed with the wrong winding bit only because one loop fills the
+same under either rule; the fixed payload now sends word 1 (non-zero) and
+still copies back byte-identical.
+
+**Not proven.** Editing a vector network interactively in the Figma UI
+(dragging vertices) was not exercised — proof is paste, render and copy-back.
+Figma in the browser (`figma.com`) was not re-checked with a VECTOR payload.
+A live GitHub capture with the v0.5.0 converter was not re-run: the numbers in
+`docs/VERIFICATION.md` are the v0.4.0 capture, where all icons were raster.
 
 ## Original v0.5.0 plan (implemented as above)
 
@@ -211,10 +299,15 @@ L3.366 2.836 L0.631 0.101 Z
 
 ## Risks / open questions
 
-- Vertex `flag` and segment `flag` are 0 in the only sample; if Figma expects
-  a specific value (e.g. handle mirroring), a real paste will show it.
-- `normalizedSize` `{0,0}` may not be right for scaled vectors; test a scaled
-  icon before relying on it.
-- Figma may normalise a pasted vector (re-fit size/transform) — check the
-  copy-back.
-- Stroke-only paths with no region, and even-odd holes, need a paste test.
+- Resolved by the paste: the vertex/segment leading word is styleID 0 and is
+  accepted; `normalizedSize {0,0}` is accepted and kept; Figma does not
+  normalise size, transform or the blob; stroke-only networks (no region), a
+  cubic stroke with a round cap, an open polyline and an even-odd hole with
+  two loops all paste and copy back byte-identical.
+- `normalizedSize` on a scaled instance was not tested; we always send
+  `{0,0}`.
+- Vector editing in the Figma UI was not exercised.
+- Anything the converter cannot represent exactly stays a 4x raster: `<use>`,
+  gradients/patterns, masks/clip paths/filters, opacity < 1, rotation/skew or
+  non-uniform transforms, non-`<g>` containers, more than 24 shapes, filled
+  open subpaths.

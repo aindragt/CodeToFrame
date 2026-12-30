@@ -53,14 +53,22 @@ button, or the page context menu), using the `activeTab` permission.
   and `content: url(...)` pseudos are fetched, hashed with SHA-1 and stored in
   the top-level `images` map. External SVG is rasterised to PNG, upscaled by
   `min(4, max(1, 128 / longestSide))` for small icons.
-- **Inline SVG.** Every visible outermost inline `<svg>` is cloned with its
-  computed presentation properties baked in as attributes, `<use href="#id">`
-  targets and `url(#id)` references (gradients, clips, masks, filters, patterns)
-  copied into a generated `<defs>`, serialised and drawn through a blob URL into
-  a canvas at 4x its CSS box (max 1024 px), then hashed into the same image
-  bank. Identical markup at the same CSS size is rasterised once; only used
-  hashes are copied into the scene. The DOM children of an `<svg>` are never
-  walked as boxes.
+- **Inline SVG.** A simple inline `<svg>` (solid fill/stroke `path`, `rect`,
+  `circle`, `ellipse`, `line`, `polygon`, `polyline`, translated or scaled
+  `<g>`) becomes `vector` children of the `<svg>` box's `FRAME`: one Figma
+  `VECTOR` node per painted shape, with a vector network (vertices, straight
+  and cubic segments, regions of closed-subpath segment indices, even-odd
+  holes as two loops in one region). Anything the vector path cannot represent
+  exactly — gradient or pattern paints, `<use>`, `<text>`, `<image>`, opacity,
+  rotation/skew, masks, clip paths, filters, filled open subpaths, more than
+  24 shapes — takes the raster path: the visible outermost inline `<svg>` is
+  cloned with its computed presentation properties baked in as attributes,
+  `<use href="#id">` targets and `url(#id)` references (gradients, clips,
+  masks, filters, patterns) copied into a generated `<defs>`, serialised and
+  drawn through a blob URL into a canvas at 4x its CSS box (max 1024 px), then
+  hashed into the same image bank. Identical markup at the same CSS size is
+  rasterised once; only used hashes are copied into the scene. The DOM
+  children of an `<svg>` are never walked as boxes.
 - **Limits.** Scenes are capped at 2000 elements and 48 levels deep
   (`stats.truncated`), 40 font files (2.5 MB each, 8 MB total), 120 images
   (4 MB each, 16 MB total) and 150 inline SVGs. At most 2 faces per family and
@@ -105,6 +113,12 @@ The same crate builds as a native library for the CLI and as
   into Figma paint stops and transforms. Images become `IMAGE` paints backed by
   `Message.blobs`; `box-shadow` becomes `DROP_SHADOW` / `INNER_SHADOW` effects;
   borders become strokes with dash patterns and independent side weights.
+- **Vector networks.** `scene/vector.rs` encodes and decodes the
+  `vectorData.vectorNetworkBlob` layout (vertex and segment tables, regions as
+  `styleID << 1 | windingBit` with loops of segment indices, trailing zero
+  word) and validates every network — indices in range, each loop a closed
+  chain of segments — before `emit_vector` clones the `VECTOR` template and
+  pushes the blob. Proven in Figma Desktop: paste + copy-back byte-identical.
 - **Encoding.** The scene is encoded as a `fig-kiwi` message: a kiwi schema plus
   the message data, with glyph outlines, `derivedTextData`, paints and blobs, and
   the Figma layer metadata (`fontName`, `fontMetaData`, style overrides).

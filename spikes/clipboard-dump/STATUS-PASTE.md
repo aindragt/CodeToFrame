@@ -1087,3 +1087,64 @@ paste dilakukan di file Figma Desktop baru `Untitled`.
   semua teks yang tertangkap 11 / 12 / 14 / 16 px (Regular, Medium, SemiBold);
 heading besar tidak termasuk node yang tertangkap. Pill `Sign up` adalah FRAME putih
   75 x 32 radius 6 dengan layer TEXT hitam `Sign up` di dalamnya.
+
+## 2026-12-30 - Node VECTOR (v0.5.0): bukti paste di Figma Desktop (file scratch baru `Untitled`)
+
+Tujuan: membuktikan payload `VECTOR` (`vectorData.vectorNetworkBlob`) untuk
+ikon inline `<svg>` benar-benar masuk ke Figma Desktop. File tim `PBL` dan
+`UAS - Indra Pramudya` tidak disentuh; semua paste di file scratch `Untitled`
+(Drafts/Free).
+
+- **Fixture:** halaman `#vecfig` 384 x 72 px (360 + padding 12) berisi judul
+  dan 11 inline `<svg>`: sembilan sederhana (`icon1` path terisi, `sh-curve`
+  stroke kubik dengan round cap, `sh-rect`, `sh-circle`, `sh-line`, `sh-poly`
+  polygon, `sh-open` polyline terbuka, `sh-hole` donut even-odd, `sh-group`
+  `<g translate>` dengan dua rect) dan dua fallback (`fb-opacity` opacity 0.5,
+  `fb-rotate` rect dirotasi). Di-capture oleh `dom-to-scene.js` asli
+  (`captureScene`), scene JSON dibangun jadi payload clipboard oleh wasm.
+- **Payload:** 27 `nodeChanges` = 25 layer: FRAME 12, TEXT 1, VECTOR 10,
+  ROUNDED_RECTANGLE 2; 33 blob. `stats`: elements 14, vectors 10, images 2.
+- **Paste + copy-back:** `Ctrl+V` di file `Untitled` baru, lalu `Ctrl+A` +
+  `Ctrl+C`: Figma mengembalikan 28 `nodeChanges` = 25 layer yang sama +
+  DOCUMENT, CANVAS halaman, `Internal Only Canvas`. Dibanding per node: 0 beda
+  pada tipe, nama, kedalaman, ukuran, fill paint, stroke paint, `strokeWeight`;
+  ke-10 blob `VECTOR` kembali byte-identik (216 B `icon1`/`sh-rect`/`sh-circle`/
+  `sh-group` x2, 68 B `sh-curve`/`sh-line`, 172 B `sh-poly`, 108 B `sh-open`,
+  408 B `sh-hole`). Figma tidak me-refit ukuran/transform dan mempertahankan
+  `normalizedSize {0,0}`.
+- **Bukti gambar:** `docs/assets/vector-nodes-figma.png` (frame `div#vecfig`
+  384 x 72 terpilih; judul, kotak biru, busur hitam round cap, rect hijau,
+  circle biru, garis ungu, segitiga oranye, chevron biru, donut hitam, dua
+  kotak merah, kotak abu 50 %, oktagon hitam hasil rotasi sebagai raster).
+  Dump: `spikes/clipboard-dump/rust/rounds/vecnodes.html` (payload) dan
+  `vecnodes.after.html` (copy-back), screenshot `vec-after23.png`.
+- **Crash yang ditemukan lalu diperbaiki:** payload penuh pertama bikin Figma
+  Desktop crash saat paste ("Something went wrong", Error ID
+  `1ef9380127c6486497d3dec2071f2d5e`). Bisect dengan payload mini:
+  - kotak biru terisi (`square`) PASS - copy-back memuat FRAME `svg#icon1` +
+    VECTOR `svg#icon1` (screenshot `vec-after15.png`);
+  - kurva + rect + circle (`shapes`) PASS - 19 node (screenshot
+    `vec-after16.png`);
+  - donut even-odd (`hole`) CRASH (Error ID `c44111175e4f477a99e944dd3c5178bb`).
+  - Ground truth: SVG donut yang sama (`M3 3h18v18H3z M8 8v8h8V8z`,
+    fill-rule evenodd) di-paste sebagai teks SVG polos ke Figma lalu di-copy
+    balik (`svgtext-paste.ps1` -> `gthole.after.html`): VECTOR 18 x 18,
+    nv=8 ns=8 nr=1, region word=0, loops `[[0,1,2,3],[4,5,6,7]]` - loop berisi
+    INDEKS SEGMEN, bukan indeks vertex, dan bit winding di word region: 1 =
+    NONZERO, 0 = EVENODD (kebalikan enum kiwi `WindingRule`).
+  - Perbaikan: `opsToNetwork` mengeluarkan loop berisi indeks segmen,
+    `vector.rs` mengemas word `styleID << 1 | windingBit` dan `validate()`
+    menolak indeks segmen di luar jangkauan / loop yang bukan rantai segmen
+    tertutup; `emit_vector` memanggil `validate()` sebelum blob dikirim.
+  - Setelah perbaikan: donut mini PASS (copy-back VECTOR `svg#icon1`, blob
+    408 B, word=0, loops `[[0,1,2,3],[4,5,6,7]]`, screenshot
+    `vec-after19.png`), lalu payload penuh PASS - baik di file yang sama
+    (34 node, screenshot `vec-after20.png`, zoom fit `vec-after21.png`) maupun
+    di file `Untitled` baru (28 node, 0 diff, screenshot `vec-after23.png`).
+- **Catatan kecil:** titik pink kecil di tengah frame anak pada screenshot
+  adalah UI Figma sendiri (muncul juga di screenshot v0.4.0 `v40b-pasted.png`
+  dan di paste kotak tunggal); copy-back tidak memuat node tambahan.
+- **Belum dibuktikan:** edit network vector langsung di UI Figma (drag
+  vertex), paste VECTOR di Figma Web, dan capture ulang situs GitHub live
+  dengan konverter v0.5.0 (angka live di VERIFICATION.md masih capture
+  v0.4.0).
