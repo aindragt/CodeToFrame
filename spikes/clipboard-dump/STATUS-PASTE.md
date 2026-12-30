@@ -1144,7 +1144,68 @@ ikon inline `<svg>` benar-benar masuk ke Figma Desktop. File tim `PBL` dan
 - **Catatan kecil:** titik pink kecil di tengah frame anak pada screenshot
   adalah UI Figma sendiri (muncul juga di screenshot v0.4.0 `v40b-pasted.png`
   dan di paste kotak tunggal); copy-back tidak memuat node tambahan.
+- **Belum dibuktikan (saat v0.5.0):** edit network vector langsung di UI
+  Figma (drag vertex), paste VECTOR di Figma Web, dan capture ulang situs
+  GitHub live dengan konverter v0.5.0 (angka live di VERIFICATION.md masih
+  capture v0.4.0).
+
+## 2026-12-31 - Capture ulang GitHub live dengan konverter v0.5.1: 53 VECTOR, 0 diff
+
+Tujuan: capture ulang `github.com/aindragt/CodeToFrame` dengan konverter
+vector (perbaikan v0.5.1), hitung berapa ikon jadi `VECTOR`, paste ke Figma
+Desktop file scratch baru, copy-back. File tim `PBL` dan `UAS - Indra
+Pramudya` tidak disentuh; paste di file scratch `Untitled` baru.
+
+- **Temuan bug di v0.5.0:** capture live dengan v0.5.0 gagal dengan error
+  `vector network loop is not a closed chain of segments`, tidak ada yang
+  ter-paste. `VectorNetwork::validate` menolak loop.
+  Diagnostik injeksi `dom-to-scene.js` di halaman: 67 `<svg>` -> 48 vector
+  valid, 16 INVALID (14 `octicon-link`, 2 `octicon-book`), 3 raster.
+  Penyebab: subpath kembali ke titik awal dalam jarak <1e-6 tetapi vertex
+  terakhir dibulatkan beda dari vertex pertama di batas 0.005
+  (`octicon-link` mulai `7.775, 3.275`, akhir `[7.78, 3.27]` vs start
+  `[7.78, 3.28]`; `octicon-book` `[8.75, 4.75]` vs `[8.76, 4.75]`).
+  Perbaikan: `finishRun` men-snap vertex terakhir ke koordinat vertex
+  pertama saat loop tertutup-di-awal; `vectorLayerValid` meniru `validate()`
+  di JS sehingga network yang tetap invalid jatuh ke raster (ikon itu saja),
+  bukan menggagalkan seluruh halaman. Fixture unit: path asli `octicon-link`
+  dan `octicon-book` di `#svgshapes` (`tools/dom-convert-test.mjs`, 11
+  vector).
+- **DOM (capture v0.5.1):** 1132 elemen terlihat, 67 `<svg>`, 12
+  pseudo-element, 2 tabel (23 baris, 75 sel), 13 `<img>`, tinggi halaman
+  9389 px; Chrome 159, 1280 x 900, shortcut asli `Ctrl+Shift+E`.
+- **Klasifikasi SVG setelah fix:** 64 dari 67 SVG vector-eligible (0
+  invalid), 3 raster fallback (`octicon-mark-github` 32 px dan 24 px,
+  `octicon-release` 16 px). 14 `octicon-link` ada di `a.anchor` dengan
+  `opacity: 0` (permalink hanya saat hover) dan dilewati walker scene (sama
+  seperti v0.4.0); 50 SVG vektor yang terlihat menghasilkan 53 layer
+  `VECTOR` (3 ikon punya dua shape: `octicon-issue-opened` sekali dan
+  `octicon-copy` dua kali).
+- **Payload (`gh50.html`, 2.096.062 karakter):** 1259 `nodeChanges` = 1257
+  layer: FRAME 768, ROUNDED_RECTANGLE 41, VECTOR 53, TEXT 395; fill SOLID
+  680 / IMAGE 14 (11 `<img>` + 3 raster SVG fallback; 14 hash unik), 95 node
+  stroke, 14 efek, 16.050 karakter teks, font Inter Regular 322 / Medium 13
+  / SemiBold 59 / Bold 1, 13.930 blob. Semua 53 network valid: 60.448 byte
+  blob (216-3.944 B per blob), 35 region dengan lebih dari satu loop.
+- **Paste + copy-back:** `Ctrl+V` di file `Untitled` baru, lalu `Ctrl+A` +
+  `Ctrl+C` mengembalikan 1260 `nodeChanges` = 1257 layer yang sama + DOCUMENT,
+  CANVAS halaman, `Internal Only Canvas`. Dibanding per node: **0 beda** pada
+  tipe, nama, kedalaman, ukuran, transform, fill, stroke, `strokeWeight`,
+  radius, teks, font, fontSize, lineHeight, efek dan `normalizedSize`;
+  **53/53 blob `VECTOR` byte-identik** (SHA-1 sama dengan payload).
+- **Bukti gambar:** `docs/assets/github-vector-figma.png` - file scratch di
+  daftar file repo dengan octicon tab `<>` terpilih: panel Layers
+  `svg.octicon` -> `svg.octicon`, panel Properties menampilkan **Vector
+  path** yang bisa diedit (16 x 16, fill `#9198A1`). Dump:
+  `review/live50/gh50.html` (payload), `review/live50/paste/gh50.after.html`
+  (copy-back), `review/live50/gh50.vectors.json`.
+- **Run ulang setelah bump versi (v0.5.1, `gh51.html`):** 1224 `nodeChanges`,
+  tetap 53 `VECTOR` dan 14 image fill; selisih 35 node adalah kotak detail
+  "latest commit" GitHub yang dirender asinkron dan belum muncul di run itu
+  (DOM probe sama: 1132 elemen, 67 SVG, 9389 px). Waktu capture 12.244 ms.
+- **Dibanding v0.4.0 di halaman yang sama:** dulu 63 image fill (53 ikon SVG +
+  10 `<img>`) dan 0 `VECTOR`; sekarang 14 image fill (3 fallback SVG + 11
+  `<img>`) dan 53 `VECTOR`. Konten halaman juga berubah di antara kedua
+  capture (teks README, daftar file, penghitung commit).
 - **Belum dibuktikan:** edit network vector langsung di UI Figma (drag
-  vertex), paste VECTOR di Figma Web, dan capture ulang situs GitHub live
-  dengan konverter v0.5.0 (angka live di VERIFICATION.md masih capture
-  v0.4.0).
+  vertex) dan paste payload `VECTOR` di Figma Web.

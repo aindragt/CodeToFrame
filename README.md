@@ -89,6 +89,15 @@ vector network byte-identical.
 
 ![A Figma Desktop scratch file with the vector test frame selected: a title and a row of vector shapes (blue square, black arc, green rect, blue circle, magenta line, orange triangle, blue chevron, black donut, two red squares) plus two raster fallbacks (grey square, black octagon)](docs/assets/vector-nodes-figma.png)
 
+v0.5.1 fixes a loop-closure rounding edge found on the live site and proves the
+vector path on a real page: re-capturing `github.com/aindragt/CodeToFrame`
+with the fixed converter turns 50 visible inline `<svg>` icons into 53
+editable `VECTOR` nodes (14 image fills left, down from 63); pasted into a new
+scratch Figma Desktop file and copied back, all 1257 layers came back
+identical and every vector network byte-for-byte.
+
+![A Figma Desktop scratch file showing the live GitHub repository page as editable layers, with the Code tab's <> Octicon selected: the Layers panel shows svg.octicon and the Properties panel shows Vector path, 16 x 16, fill #9198A1](docs/assets/github-vector-figma.png)
+
 ## How it works
 
 ![CodeToFrame architecture: Chrome tab → CodeToFrame extension (content script + Rust/WASM engine) → clipboard → Figma Desktop](docs/assets/architecture.svg)
@@ -264,7 +273,10 @@ and the popup button, and decodes the resulting clipboard payload. See
   usage rules
 - [spikes/clipboard-dump/STATUS-PASTE.md](spikes/clipboard-dump/STATUS-PASTE.md)
   — raw proof log from Figma Desktop and Figma in the browser
-- [docs/releases/v0.5.0.md](docs/releases/v0.5.0.md) - release notes (editable
+- [docs/releases/v0.5.1.md](docs/releases/v0.5.1.md) - release notes (live
+  GitHub vector capture: loop closure across a rounding boundary, 53 `VECTOR`
+  nodes);
+  [docs/releases/v0.5.0.md](docs/releases/v0.5.0.md) - release notes (editable
   `VECTOR` nodes for simple inline SVG icons);
   [v0.4.0](docs/releases/v0.4.0.md) - capture
   completeness: inline SVG icons, pseudo-elements, border bars and outlines,

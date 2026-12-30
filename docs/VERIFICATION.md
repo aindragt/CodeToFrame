@@ -21,9 +21,9 @@ in Figma in the browser (`figma.com`); see
 | Chrome extension: generate + copy, then Ctrl+V in Figma | proven, measured |
 | Paste into Figma in the browser (`figma.com` in Chrome, new Drafts design file) | proven, spot check with the real extension (13 of 13 layers came back identical in the clipboard copy-back: 5 `FRAME`, 6 `TEXT`, 1 `ROUNDED_RECTANGLE`; sizes, fills incl. a 3-stop linear gradient, drop shadow, corner radius, text strings, fonts and alignment unchanged. The UI shows editable `TEXT` and `FRAME` layers — see [Figma in the browser](#figma-in-the-browser-figmacom) and `STATUS-PASTE.md`) |
 | Hidden and visually hidden content (`display:none`, `visibility:hidden`, `opacity:0`, `<script>` JSON payloads, `sr-only` 1x1 clip-rect / `clip-path` labels) | fixed in v0.3.2; unit cases in `tools/dom-convert-test.mjs`, real page re-checked on github.com (12 junk text layers before, 0 leak markers after; see [Real site](#real-site-githubcomaindragtcodetoframe) and `STATUS-PASTE.md`) |
-| Real site: live `github.com/aindragt/CodeToFrame` captured by the unpacked extension, pasted into a new Figma Desktop file | proven, measured (v0.3.2: 200 layers pasted, 200/200 identical in the clipboard copy-back: 136 `FRAME`, 56 `TEXT`, 8 `ROUNDED_RECTANGLE`; v0.4.0, first run: 1013 layers pasted, 1013/1013 identical; v0.4.0 re-run after the page grew: 1110 layers - 667 `FRAME`, 364 `TEXT`, 79 `ROUNDED_RECTANGLE`, 63 `IMAGE` fills with the same 42 hashes, 88 strokes, 13 shadows, 14,053 characters of text - 1110/1110 identical in the clipboard copy-back; see [Real site](#real-site-githubcomaindragtcodetoframe)) |
+| Real site: live `github.com/aindragt/CodeToFrame` captured by the unpacked extension, pasted into a new Figma Desktop file | proven, measured (v0.3.2: 200 layers pasted, 200/200 identical in the clipboard copy-back: 136 `FRAME`, 56 `TEXT`, 8 `ROUNDED_RECTANGLE`; v0.4.0, first run: 1013 layers pasted, 1013/1013 identical; v0.4.0 re-run after the page grew: 1110 layers - 667 `FRAME`, 364 `TEXT`, 79 `ROUNDED_RECTANGLE`, 63 `IMAGE` fills with the same 42 hashes, 88 strokes, 13 shadows, 14,053 characters of text - 1110/1110 identical in the clipboard copy-back; v0.5.1, fixed vector converter: 1257 layers - 768 `FRAME`, 395 `TEXT`, 41 `ROUNDED_RECTANGLE`, 53 `VECTOR`, 14 `IMAGE` fills (11 `<img>` + 3 raster SVG fallbacks) with 14 hashes, 95 stroke nodes, 14 effects, 16,050 characters - 1257/1257 identical in the clipboard copy-back, 53/53 `VECTOR` blobs byte-identical; see [Real site](#real-site-githubcomaindragtcodetoframe) and [Vector nodes on the live GitHub page](#vector-nodes-on-the-live-github-page-v051)) |
 | Capture completeness (v0.4.0): inline `<svg>` icons rasterised at 4x (computed styles, `currentColor`, `<use>` symbols, `url(#id)` gradients), `::before`/`::after` text and boxes, mixed-colour / `double` / `outline` border bars, `<br>` and `pre` text, 2000-element / 48-level limits | proven in Chrome 159 (unit cases in `tools/dom-convert-test.mjs`; pixels sampled from the rasterised PNGs for `currentColor`, `<use>` and gradient fills) and on the live GitHub page (202 -> 1015 `nodeChanges` on the first run, 1112 on the re-run, 72/576 -> 563/576 and 623/636 visible text tokens, paste + copy-back 1013/1013 and 1110/1110 identical; see [Real site](#real-site-githubcomaindragtcodetoframe)) |
-| Vector nodes (v0.5.0): a simple inline `<svg>` (solid fill/stroke paths, rects, circles, ellipses, lines, polygons, polylines, translated `<g>`) becomes editable `VECTOR` node(s) with a `vectorNetworkBlob`; everything else stays a 4x raster image fill | proven in Figma Desktop, measured (fixture with 11 inline SVGs -> 25 layers: 12 `FRAME`, 1 `TEXT`, 10 `VECTOR`, 2 `ROUNDED_RECTANGLE` fallbacks; paste into a new scratch file + copy-back 25/25 identical, all 10 network blobs byte-identical incl. the two-loop even-odd hole; see [Vector nodes](#vector-nodes-v050)) |
+| Vector nodes (v0.5.0): a simple inline `<svg>` (solid fill/stroke paths, rects, circles, ellipses, lines, polygons, polylines, translated `<g>`) becomes editable `VECTOR` node(s) with a `vectorNetworkBlob`; everything else stays a 4x raster image fill | proven in Figma Desktop, measured (fixture with 11 inline SVGs -> 25 layers: 12 `FRAME`, 1 `TEXT`, 10 `VECTOR`, 2 `ROUNDED_RECTANGLE` fallbacks; paste into a new scratch file + copy-back 25/25 identical, all 10 network blobs byte-identical incl. the two-loop even-odd hole; v0.5.1 fixes loop closure across a rounding boundary and adds a JS mirror of `validate()`; live `github.com/aindragt/CodeToFrame` re-capture: 53 `VECTOR` nodes from 50 visible simple SVGs (3 icons with two shapes), 3 raster SVG fallbacks, 14 `IMAGE` fills, 1257/1257 layers identical in the clipboard copy-back, 53/53 `VECTOR` blobs byte-identical; see [Vector nodes](#vector-nodes-v050) and [Vector nodes on the live GitHub page](#vector-nodes-on-the-live-github-page-v051)) |
 | Extension popup UI: idle, capturing, success, truncated and error states, light and dark, 360 px and 320 px | fixed in v0.3.3, copy updated in v0.4.0; driven in Chrome 159 with the unpacked extension (real fixture captures `19 elemen / 11 teks / 2 kotak`; a page with 2150 extra tiles shows `2002 / 4 / 1995` plus the amber `Hasil terpotong. Halaman melewati batas 2000 elemen atau 48 level` block; the popup's own tab triggers the unsupported-page error; every visible text node measured >= 4.5 : 1 in both themes, min 5.10 : 1 light / 4.81 : 1 dark hover; no horizontal overflow at 320 px; `npm run test:e2e` still passes through the real popup button). See [Popup UI](#popup-ui) |
 | Kerning from `GPOS` (`kern` feature: PairPos formats 1 and 2, extension lookups) and the legacy `kern` table (format 0) | proven in Figma, measured (bundled Inter pairs match Chrome/HarfBuzz exactly; `AVATAR To` glyph x 0/49.727/99.453/147.852/192.695/247.891/321.875/367.266; Figma ink width 510 vs Chrome 511 px, unkerned 549; see `STATUS-PASTE.md`) |
 | Bundled Inter weights: Regular, Medium, SemiBold, Bold | proven |
@@ -300,9 +300,72 @@ clipboard payload by the wasm engine.
   back byte-identical, then the full payload did. Details and the wire format:
   [VECTOR-NODES.md](VECTOR-NODES.md).
 - **Not proven:** editing a vector network interactively in the Figma UI;
-  Figma in the browser with a VECTOR payload; a live GitHub re-capture with
-  the v0.5.0 converter (the v0.4.0 live numbers above were measured with the
-  converter that rasterised every icon).
+  Figma in the browser with a VECTOR payload. The live GitHub re-capture with
+  this converter is covered in the next section.
+
+## Vector nodes on the live GitHub page (v0.5.1)
+
+2026-12-30/31, `https://github.com/aindragt/CodeToFrame` captured by the
+unpacked extension (Chrome 159, 1280 x 900, real `Ctrl+Shift+E`), pasted into
+a new scratch Figma Desktop file (`Untitled`, Drafts/Free; the team files
+`PBL` and `UAS - Indra Pramudya` were not touched) and copied back.
+
+- **The v0.5.0 converter failed on this page.** The live capture with v0.5.0
+  failed with `vector network loop is not a closed chain of segments` and
+  nothing was pasted: the engine's
+  `VectorNetwork::validate` rejected a loop. Injecting `dom-to-scene.js` into
+  the live page showed 67 inline `<svg>` -> 48 valid vector, 16 invalid
+  (`octicon-link` x14, `octicon-book` x2), 3 raster. Both paths return to
+  their start within 1e-6 but the last vertex rounds differently from the
+  first across a 0.005 boundary: `octicon-link` starts at `7.775, 3.275` and
+  ended at `[7.78, 3.27]` vs start `[7.78, 3.28]`; `octicon-book` ended at
+  `[8.75, 4.75]` vs start `[8.76, 4.75]`. `opsToNetwork` closed the loop from
+  the last vertex to the first segment's start vertex, two vertices whose
+  rounded coordinates differ. Fix (v0.5.1): `finishRun` snaps the last vertex
+  onto the first vertex when the run is closed at its start, and
+  `vectorLayerValid` mirrors `validate()` in JS so any remaining bad network
+  returns `null` and falls back to the raster icon instead of failing the
+  page. Unit fixtures: the real `octicon-link` and `octicon-book` paths in
+  `#svgshapes` (`tools/dom-convert-test.mjs`).
+- **DOM (v0.5.1 capture):** 1132 visible elements, 67 inline `<svg>`, 12
+  pseudo-elements, 2 tables (23 rows, 75 cells), 13 `<img>`, page height 9389
+  px.
+- **SVG classification after the fix:** 64 of 67 SVGs vector-eligible (0
+  invalid networks), 3 raster fallbacks (`octicon-mark-github` 32 px and
+  24 px, `octicon-release` 16 px). 14 `octicon-link` icons live in `a.anchor`
+  elements with `opacity: 0` (hover-only permalinks) and are skipped by the
+  scene walker (same as in v0.4.0); the 50 visible vector SVGs produce 53
+  `VECTOR` layers (3 icons have two shapes: `octicon-issue-opened` once and
+  `octicon-copy` twice).
+- **Payload:** 1259 `nodeChanges` = 1257 layers: `FRAME` 768,
+  `ROUNDED_RECTANGLE` 41, `VECTOR` 53, `TEXT` 395; fill paints SOLID 680 /
+  IMAGE 14 (11 `<img>` + 3 raster SVG fallbacks; 14 unique hashes), 95 stroke
+  nodes, 14 effect nodes, 16,050 characters of text, fonts `Inter` Regular
+  322 / Medium 13 / SemiBold 59 / Bold 1, 13,930 blobs. All 53 vector networks
+  valid: 60,448 bytes of blobs (216-3,944 B per blob), 35 regions with more
+  than one loop.
+- **Paste and copy-back:** `Ctrl+V` into the fresh scratch file, then `Ctrl+A`
+  + `Ctrl+C` returned 1260 `nodeChanges` = the same 1257 layers plus
+  `DOCUMENT`, the page `CANVAS` and `Internal Only Canvas`. Compared node by
+  node: 0 differences in type, name, depth, size, transform, fill paints,
+  stroke paints, `strokeWeight`, radius, text, font, fontSize, lineHeight,
+  effects and `normalizedSize`; all 53 `VECTOR` blobs came back
+  **byte-identical** (SHA-1 of every network blob equal to the payload).
+- **Screenshot:** [`assets/github-vector-figma.png`](assets/github-vector-figma.png)
+  - the scratch file zoomed to the repository file list with the `<>` tab
+  octicon selected: Layers shows `svg.octicon` -> `svg.octicon`, Properties
+  shows the editable **Vector path** (16 x 16, fill `#9198A1`).
+- **Re-run after the version bump:** 1224 `nodeChanges`, the same 53 `VECTOR`
+  and 14 image fills; the 35-node difference is GitHub's asynchronously
+  rendered "latest commit" detail box, which had not appeared in that run
+  (same DOM probe: 1132 elements, 67 SVGs, 9389 px).
+- **Compared with v0.4.0 on the same page:** the v0.4.0 capture had 63 image
+  fills (53 inline-SVG icons + 10 `<img>`) and 0 `VECTOR` nodes; v0.5.1 has
+  14 image fills (3 SVG fallbacks + 11 `<img>`) and 53 `VECTOR` nodes. The
+  page itself also changed between the two captures (README text, file list,
+  commit counter), so layer totals differ for that reason too.
+- **Not proven:** editing a vector network interactively in the Figma UI;
+  Figma in the browser with a `VECTOR` payload.
 
 ## Popup UI
 

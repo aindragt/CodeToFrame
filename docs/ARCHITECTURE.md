@@ -58,7 +58,10 @@ button, or the page context menu), using the `activeTab` permission.
   `<g>`) becomes `vector` children of the `<svg>` box's `FRAME`: one Figma
   `VECTOR` node per painted shape, with a vector network (vertices, straight
   and cubic segments, regions of closed-subpath segment indices, even-odd
-  holes as two loops in one region). Anything the vector path cannot represent
+  holes as two loops in one region; a subpath that returns to its start within
+  1e-6 snaps its last vertex onto the start before rounding, and a network
+  that still fails the closure check falls back to the raster). Anything the
+  vector path cannot represent
   exactly — gradient or pattern paints, `<use>`, `<text>`, `<image>`, opacity,
   rotation/skew, masks, clip paths, filters, filled open subpaths, more than
   24 shapes — takes the raster path: the visible outermost inline `<svg>` is
@@ -118,7 +121,10 @@ The same crate builds as a native library for the CLI and as
   `styleID << 1 | windingBit` with loops of segment indices, trailing zero
   word) and validates every network — indices in range, each loop a closed
   chain of segments — before `emit_vector` clones the `VECTOR` template and
-  pushes the blob. Proven in Figma Desktop: paste + copy-back byte-identical.
+  pushes the blob; the converter mirrors the same check in JS
+  (`vectorLayerValid`) so a bad shape falls back to the raster instead of
+  failing the capture. Proven in Figma Desktop on a fixture and on the live
+  GitHub page (53 `VECTOR` nodes): paste + copy-back byte-identical.
 - **Encoding.** The scene is encoded as a `fig-kiwi` message: a kiwi schema plus
   the message data, with glyph outlines, `derivedTextData`, paints and blobs, and
   the Figma layer metadata (`fontName`, `fontMetaData`, style overrides).

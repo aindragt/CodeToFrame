@@ -5,6 +5,19 @@ which release) when it ships.
 
 ## Done
 
+- **Live GitHub capture with vector nodes - shipped in v0.5.1, proven in
+  Figma Desktop.** Re-capturing `github.com/aindragt/CodeToFrame` with the
+  v0.5.0 converter failed: `VectorNetwork::validate` rejected `octicon-link`
+  and `octicon-book` loops whose last vertex rounds differently from the
+  first across a 0.005 boundary (`3.275` -> `3.27` vs `3.28`, `8.755` -> `8.75`
+  vs `8.76`). v0.5.1 snaps the closing vertex onto the subpath start in
+  `finishRun` and mirrors `validate()` in JS (`vectorLayerValid`, fallback to
+  raster). Live re-capture: 1259 `nodeChanges` = 1257 layers (768 `FRAME`,
+  395 `TEXT`, 41 `ROUNDED_RECTANGLE`, 53 `VECTOR`), 14 image fills (11
+  `<img>` + 3 raster SVG fallbacks) - 1257/1257 identical in the clipboard
+  copy-back, all 53 `VECTOR` blobs byte-identical; screenshot
+  `docs/assets/github-vector-figma.png`. Details in
+  [VERIFICATION.md](VERIFICATION.md#vector-nodes-on-the-live-github-page-v051).
 - **True vector nodes for inline SVG icons - shipped in v0.5.0, proven in
   Figma Desktop.** A simple inline `<svg>` becomes editable `VECTOR` nodes:
   `extension/dom-to-scene.js` converts `path`/`rect`/`circle`/`ellipse`/
@@ -71,12 +84,10 @@ which release) when it ships.
 
 ## Open follow-ups
 
-- **v0.5.0 converter on the live GitHub page and Figma Web.** The live-site
-  numbers in VERIFICATION.md are the v0.4.0 capture (all icons raster); the
-  v0.5.0 converter was proven on the 11-SVG fixture in Figma Desktop only.
-  Re-capture `github.com/aindragt/CodeToFrame` to count how many Octicons now
-  come out as `VECTOR` nodes, and spot-check a VECTOR payload on `figma.com`
-  (needs the manual sign-in described below).
+- **Figma Web spot-check with a VECTOR payload.** The live GitHub vector
+  capture was pasted and copied back in Figma Desktop only; the browser paste
+  path was last spot-checked in v0.3.1 (without vector nodes). A check needs
+  the manual sign-in described below.
 - **Vector coverage beyond simple SVGs.** `<use>` symbols, gradient/pattern
   paints, rotate/skew or non-uniform transforms, opacity < 1, masks/clip
   paths/filters, filled open subpaths and more than 24 shapes per SVG still

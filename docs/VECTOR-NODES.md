@@ -148,7 +148,7 @@ L3.897 3.366 L6.631 0.631 C6.769 0.483 6.765 0.253 6.622 0.110 C6.479 -0.033 6.2
 L3.366 2.836 L0.631 0.101 Z
 ```
 
-## What the extension produces today (v0.5.0)
+## What the extension produces today (v0.5.1)
 
 - A payload decoded from the real converter output (`#svgwrap` in
   `tools/dom-convert-test.mjs`) contains one `VECTOR` node (`type=6`,
@@ -170,6 +170,17 @@ L3.366 2.836 L0.631 0.101 Z
     `windingRule: 1` (encoded as region word 0). Open subpaths keep segments
     only (stroke); an open subpath with area in a filled shape increments
     `out.openRuns` and the caller falls back to the raster.
+  - A subpath whose last point is within 1e-6 of the first is closed at its
+    start: `finishRun` snaps the last vertex onto the first vertex's raw
+    coordinates before `round2`, because two points <1e-6 apart can round
+    differently on a 0.005 boundary (`octicon-link` 3.275 -> 3.27 vs 3.28,
+    `octicon-book` 8.755 -> 8.75 vs 8.76) and the loop would not close on
+    rounded coordinates (fixed in v0.5.1).
+  - `vectorLayerValid(layer)` mirrors `VectorNetwork::validate` in JS (index
+    ranges; every region loop a closed chain of segments, joints compared by
+    rounded vertex position). `svgVectorLayers` returns `null` when it fails,
+    so a shape that cannot be encoded safely keeps the 4x PNG raster fallback
+    instead of failing the whole capture (v0.5.1).
   - The `sceneFromElement` svg branch (~3720) emits the `<svg>` box as a
     `FRAME` (fill/border/shadow of the element) whose `children` are the
     `vector` nodes; `stats.vectors` counts them.
@@ -204,7 +215,11 @@ L3.366 2.836 L0.631 0.101 Z
   loop `[[0,1,2,3]]`), icon2/icon3 raster fallbacks, `#svgshapes` (9 vectors:
   cubic stroke with round cap, rect, circle from 4 cubics, line, polygon,
   polyline, even-odd hole with loops `[[0,1,2,3],[4,5,6,7]]` over 10 vertices /
-  8 segments, translated `<g>` with two rects) and `#svgfallback` (opacity,
+  8 segments, translated `<g>` with two rects, plus the real `octicon-link`
+  and `octicon-book` paths from the live GitHub page whose closing vertex
+  sits on a 0.005 rounding boundary: 11 vectors, every loop closed after
+  rounding, the `octicon-link` closing vertex snapped to `[7.78, 3.28]`) and
+  `#svgfallback` (opacity,
   rotated, `<text>`, clip-path, filled open subpath stay PNG: 0 vectors,
   5 images); `cargo test` (39 wasm-feature unit tests in `codeframe-core`,
   the rest of the workspace) and `npm run test:e2e` pass.
@@ -265,8 +280,45 @@ still copies back byte-identical.
 **Not proven.** Editing a vector network interactively in the Figma UI
 (dragging vertices) was not exercised — proof is paste, render and copy-back.
 Figma in the browser (`figma.com`) was not re-checked with a VECTOR payload.
-A live GitHub capture with the v0.5.0 converter was not re-run: the numbers in
-`docs/VERIFICATION.md` are the v0.4.0 capture, where all icons were raster.
+
+## Proof (Figma Desktop, live GitHub page, v0.5.1)
+
+2026-12-30/31, `https://github.com/aindragt/CodeToFrame` captured by the
+unpacked extension (Chrome 159, 1280 x 900, real `Ctrl+Shift+E`), pasted into
+a new scratch `Untitled` file (team files not touched) and copied back.
+
+- **v0.5.0 failed here.** The engine's `VectorNetwork::validate` rejected a
+  loop and the capture failed with `vector network loop is not a closed chain
+  of segments`. Page diagnostics: 67 inline `<svg>`
+  -> 48 valid vector, 16 invalid (14 `octicon-link`, 2 `octicon-book`), 3
+  raster. Both Octicon paths close at their start within 1e-6 across a 0.005
+  rounding boundary (`octicon-link` ends at `[7.78, 3.27]` vs start
+  `[7.78, 3.28]`; `octicon-book` ends at `[8.75, 4.75]` vs start
+  `[8.76, 4.75]`). The v0.5.1 snap + `vectorLayerValid` fallback fixed it:
+  after the fix the same page shows 64 vector-eligible SVGs, 0 invalid, 3
+  raster fallbacks.
+- **What was captured (v0.5.1):** 1259 `nodeChanges` = 1257 layers: `FRAME`
+  768, `ROUNDED_RECTANGLE` 41, `VECTOR` 53, `TEXT` 395; 14 `IMAGE` fills
+  (11 `<img>` + 3 raster SVG fallbacks: `octicon-mark-github` 32 px and
+  24 px, `octicon-release` 16 px), 680 solid fills, 95 stroke nodes, 14
+  effects, 16,050 characters. The 53 `VECTOR` layers come from the 50 visible
+  simple SVGs (3 icons have two shapes: `octicon-issue-opened` once and
+  `octicon-copy` twice); the 14 `octicon-link` icons are hover-only
+  (`a.anchor` has `opacity: 0`) and skipped like in v0.4.0. All 53 networks
+  are valid: 60,448 bytes of blobs, 216-3,944 B each, 35 regions with more
+  than one loop.
+- **Paste + copy-back:** `Ctrl+V`, then `Ctrl+A` + `Ctrl+C` returned 1260
+  `nodeChanges` = the same 1257 layers plus `DOCUMENT`, the page `CANVAS` and
+  `Internal Only Canvas`. Compared node by node: 0 differences in type, name,
+  depth, size, transform, fills, strokes, stroke weight, radius, text, font,
+  effects and `normalizedSize`; all 53 `VECTOR` blobs **byte-identical**.
+- **Screenshot:** [`assets/github-vector-figma.png`](assets/github-vector-figma.png)
+  — the scratch file at the repository file list with the `<>` tab octicon
+  selected: Layers `svg.octicon` -> `svg.octicon`, Properties **Vector path**
+  (16 x 16, fill `#9198A1`).
+- **Compared with v0.4.0:** 63 image fills and 0 `VECTOR` nodes then, 14
+  image fills and 53 `VECTOR` nodes now (the page content also changed
+  between the captures).
 
 ## Original v0.5.0 plan (implemented as above)
 
