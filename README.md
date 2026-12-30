@@ -15,9 +15,9 @@
 
 CodeToFrame is a Chrome extension backed by a Rust engine compiled to
 WebAssembly. It turns the page in your browser tab into native Figma layers —
-frames, text with real font outlines, gradients, shadows, borders and images —
-and writes them to the clipboard in Figma's own paste format. Press `Ctrl+V` on a
-Figma canvas and the page appears as editable layers.
+frames, text with real font outlines, gradients, shadows, borders, icons and
+images — and writes them to the clipboard in Figma's own paste format. Press
+`Ctrl+V` on a Figma canvas and the page appears as editable layers.
 
 No Figma plugin, no CodeToFrame account, no server, no upload. Everything runs
 locally in your browser.
@@ -25,9 +25,12 @@ locally in your browser.
 ![github.com/aindragt/CodeToFrame in Chrome on the left, the same capture pasted into Figma Desktop as layers on the right, and the Figma copy-back rendered as layers below](docs/assets/github-vs-figma.png)
 
 A real page, not a fixture: the live GitHub repository page captured by the
-unpacked extension and pasted into a new Figma Desktop file. All 200 layers came
-back from Figma's copy-back identical - 136 `FRAME`, 56 `TEXT`, 8
-`ROUNDED_RECTANGLE`. The details and the limits seen on that page are in
+unpacked extension (v0.3.2) and pasted into a new Figma Desktop file. All 200
+layers came back from Figma's copy-back identical - 136 `FRAME`, 56 `TEXT`, 8
+`ROUNDED_RECTANGLE`. On the same live page v0.4.0 captures 1013 layers
+(620 `FRAME`, 316 `TEXT`, 77 `ROUNDED_RECTANGLE`, 63 image fills for icons and
+screenshots, 11,679 characters of text) and Figma's copy-back returns all 1013
+identical. The details and the limits seen on that page are in
 [docs/VERIFICATION.md](docs/VERIFICATION.md#real-site-githubcomaindragtcodetoframe).
 
 ## Why CodeToFrame
@@ -40,8 +43,12 @@ back from Figma's copy-back identical - 136 `FRAME`, 56 `TEXT`, 8
   kerning — instead of replacing everything with one fallback font.
 - **CSS-faithful paint.** Linear, radial, conic and repeating gradients (with
   colour hints and 16 interpolation colour spaces), drop and inset shadows,
-  dashed/dotted/per-side borders, multi-layer backgrounds and images with
-  `object-fit` / `background-size`.
+  dashed/dotted/per-side borders, mixed-colour, `double` and `outline` borders
+  drawn as bar layers, multi-layer backgrounds, pseudo-element text and badges,
+  and images with `object-fit` / `background-size`.
+- **Icons and logos.** Inline `<svg>` icons (Octicons, logos, badges) are
+  rasterised sharply at 4x their CSS box and become image fills; small SVG
+  images are upscaled the same way.
 - **Private by design.** Conversion happens inside the tab and in a local WASM
   engine. Nothing is uploaded; fonts and images are fetched without credentials
   and embedded in the payload.
@@ -52,10 +59,10 @@ back from Figma's copy-back identical - 136 `FRAME`, 56 `TEXT`, 8
 
 | Area | What gets converted |
 |---|---|
-| **Layers & layout** | Page structure as nested `FRAME` and `RECTANGLE` layers with fills, fill alpha / CSS opacity and corner radius; solid, dashed, dotted and per-side borders |
-| **Text** | Real glyph outlines in Figma `derivedTextData`; TrueType, CFF/OTF (plain and CID-keyed), `.ttc`, WOFF, WOFF2 and variable `wght` fonts; page `@font-face` matching (weight ranges, declared italics, `unicode-range`, same-origin and CORS cross-origin CSS); GPOS kerning; bundled Inter Regular/Medium/SemiBold/Bold fallback; multi-line wrapping; left/center/right alignment; inline words kept in one text block |
+| **Layers & layout** | Page structure as nested `FRAME` and `RECTANGLE` layers with fills, fill alpha / CSS opacity and corner radius; solid, dashed, dotted and per-side borders as strokes; mixed-colour/styles, `double`, `groove`/`ridge`/`inset`/`outset` and `outline` borders as bar layers; `::before` / `::after` pseudo-element boxes and inline generated text |
+| **Text** | Real glyph outlines in Figma `derivedTextData`; TrueType, CFF/OTF (plain and CID-keyed), `.ttc`, WOFF, WOFF2 and variable `wght` fonts; page `@font-face` matching (weight ranges, declared italics, `unicode-range`, same-origin and CORS cross-origin CSS); GPOS kerning; bundled Inter Regular/Medium/SemiBold/Bold fallback; multi-line wrapping; `<br>` line breaks; `white-space: pre` / `pre-wrap` / `pre-line` code blocks; left/center/right alignment; inline words kept in one text block |
 | **Gradients** | `linear-gradient`, `radial-gradient`, `conic-gradient`, the three `repeating-*` forms, any number of stops and per-stop alpha, colour hints, and `in <colour-space>` interpolation (`oklab`, `oklch`, `lab`, `lch`, `display-p3`, `hsl`, `hwb`, …) |
-| **Images** | `<img>` and CSS `background-image`: PNG, JPEG, WebP, GIF, `data:` URLs and rasterised SVG; `object-fit` / `background-size` (stretch, fit, cover, tile); multi-layer background stacks |
+| **Images** | `<img>`, CSS `background-image` and `content: url()`: PNG, JPEG, WebP, GIF, `data:` URLs and rasterised SVG; inline `<svg>` rasterised at 4x with computed styles, `currentColor`, `<use>` symbols and `url(#id)` gradients; `object-fit` / `background-size` (stretch, fit, cover, tile); multi-layer background stacks |
 | **Effects** | Drop shadows, multiple shadows and inset shadows from `box-shadow` |
 
 Every item above was pasted into Figma Desktop and verified against the scene
@@ -154,8 +161,15 @@ both themes: [docs/assets/popup-states.png](docs/assets/popup-states.png).*
   yet loaded in a virtualised list is not included. Hidden subtrees
   (`display:none`, `visibility:hidden`, `opacity:0`) and visually hidden
   `sr-only` labels are skipped - they contribute no layers and no text.
-- Large pages are capped at 400 elements and 24 levels deep; the popup shows a
+- Large pages are capped at 2000 elements and 48 levels deep; the popup shows a
   **Hasil terpotong** (truncated) warning when the cap is hit.
+- **Pseudo-elements** (`::before` / `::after`): inline generated text is folded
+  into the host's text layer; positioned or block pseudos become child layers
+  with their background, border, shadow, text or `content: url()` image.
+- **Icons** come out as sharp bitmap image fills, not editable vectors yet.
+- **System fonts.** Fonts the page uses without an `@font-face` rule (a locally
+  installed font such as GitHub's `Mona Sans VF`) cannot be read by an
+  extension, so that text falls back to bundled Inter and may wrap differently.
 
 ## Known limitations
 
@@ -167,14 +181,25 @@ both themes: [docs/assets/popup-states.png](docs/assets/popup-states.png).*
   40 files, 2.5 MB per file and 8 MB in total. Fonts are requested with
   `credentials: "omit"`, so files behind cookies or without CORS are skipped.
 - **Fallback width differences.** When no page face applies, the bundled Inter
-  replaces the browser's default font (often Arial), so line widths and wrapping
-  can differ from the page. Explicit `<br>` line breaks are flattened to spaces.
-- **Borders.** Only `solid`, `dashed` and `dotted` with one colour and style
-  across the visible sides; `double`, `groove`, `ridge`, `inset`, `outset` and
-  mixed sides are skipped.
-- **Images and CSS.** Same-origin, `data:` and CORS-enabled URLs only (up to 60
-  images, 2.5 MB each, 8 MB total). SVG is rasterised at its intrinsic size.
-  CSS filters, `mask-image`, `border-image` and `image-set()` are not applied.
+  replaces the browser's default font (often Arial or a system UI font), so
+  line widths and wrapping can differ from the page. Single-line labels in snug
+  boxes are re-centered; long single-line text is never forced to wrap.
+- **Borders.** `solid`, `dashed` and `dotted` with one colour across the
+  visible sides become one stroke (independent side widths supported). Mixed
+  colours/styles, `double`, `groove`, `ridge`, `inset`, `outset` and `outline`
+  become plain bar rectangles: square corners, `double` is two bars per side
+  (`w/3` thick with a `w/3` gap), non-stroke styles and dashed/dotted sides of
+  a mixed border are drawn solid. `border-image` and `outline-style: auto` are
+  not drawn.
+- **Pseudo-elements.** Only `::before` and `::after`; `content: counter()` is
+  not evaluated, and folded inline pseudo text shares the host's text style.
+- **Icons.** Inline `<svg>` is rasterised to a PNG image fill at 4x its CSS box
+  (max 1024 px), not converted to vector nodes; external SVG sprites referenced
+  by `<use href="file.svg#id">` are not fetched.
+- **Images and CSS.** Same-origin, `data:` and CORS-enabled URLs only (up to
+  120 images, 4 MB each, 16 MB total; up to 150 inline SVGs). Small external
+  SVG images are upscaled up to 4x (longest side target 128 px). CSS filters,
+  `mask-image`, `border-image` and `image-set()` are not applied.
 - **Figma format.** The engine targets Figma's schema v110. If Figma changes it,
   the payload needs re-deriving from a fresh capture.
 
@@ -215,10 +240,13 @@ and the popup button, and decodes the resulting clipboard payload. See
   usage rules
 - [spikes/clipboard-dump/STATUS-PASTE.md](spikes/clipboard-dump/STATUS-PASTE.md)
   — raw proof log from Figma Desktop and Figma in the browser
-- [docs/releases/v0.3.3.md](docs/releases/v0.3.3.md) - release notes (popup UI
-  redesign, light and dark); [v0.3.2](docs/releases/v0.3.2.md) - real-site
-  proof, hidden-text fix, transparent vector icons;
-  [v0.3.1](docs/releases/v0.3.1.md) - brand identity and first icon set
+- [docs/releases/v0.4.0.md](docs/releases/v0.4.0.md) - release notes (capture
+  completeness: inline SVG icons, pseudo-elements, border bars and outlines,
+  `<br>` / `pre` text, 2000 elements / 48 levels);
+  [v0.3.3](docs/releases/v0.3.3.md) - popup UI redesign, light and dark;
+  [v0.3.2](docs/releases/v0.3.2.md) - real-site proof, hidden-text fix,
+  transparent vector icons; [v0.3.1](docs/releases/v0.3.1.md) - brand identity
+  and first icon set
 - [docs/TODO.md](docs/TODO.md) - open follow-ups
 
 ## License

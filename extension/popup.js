@@ -128,7 +128,7 @@ function showSuccess(result) {
     const text = el("p", "warn-text");
     text.append(
       el("strong", null, "Hasil terpotong."),
-      " Halaman melewati batas 400 elemen atau 24 level, jadi sebagian isi mungkin tidak ikut."
+      " Halaman melewati batas 2000 elemen atau 48 level, jadi sebagian isi mungkin tidak ikut."
     );
     warn.append(iconEl("warn"), text);
     status.append(warn);

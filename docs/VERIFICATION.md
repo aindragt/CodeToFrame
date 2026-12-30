@@ -21,8 +21,9 @@ in Figma in the browser (`figma.com`); see
 | Chrome extension: generate + copy, then Ctrl+V in Figma | proven, measured |
 | Paste into Figma in the browser (`figma.com` in Chrome, new Drafts design file) | proven, spot check with the real extension (13 of 13 layers came back identical in the clipboard copy-back: 5 `FRAME`, 6 `TEXT`, 1 `ROUNDED_RECTANGLE`; sizes, fills incl. a 3-stop linear gradient, drop shadow, corner radius, text strings, fonts and alignment unchanged. The UI shows editable `TEXT` and `FRAME` layers — see [Figma in the browser](#figma-in-the-browser-figmacom) and `STATUS-PASTE.md`) |
 | Hidden and visually hidden content (`display:none`, `visibility:hidden`, `opacity:0`, `<script>` JSON payloads, `sr-only` 1x1 clip-rect / `clip-path` labels) | fixed in v0.3.2; unit cases in `tools/dom-convert-test.mjs`, real page re-checked on github.com (12 junk text layers before, 0 leak markers after; see [Real site](#real-site-githubcomaindragtcodetoframe) and `STATUS-PASTE.md`) |
-| Real site: live `github.com/aindragt/CodeToFrame` captured by the unpacked extension, pasted into a new Figma Desktop file | proven, measured (200 layers pasted, 200/200 identical in the clipboard copy-back: 136 `FRAME`, 56 `TEXT`, 8 `ROUNDED_RECTANGLE`; fills, fonts, text strings and sizes unchanged; see [Real site](#real-site-githubcomaindragtcodetoframe)) |
-| Extension popup UI: idle, capturing, success, truncated and error states, light and dark, 360 px and 320 px | fixed in v0.3.3; driven in Chrome 159 with the unpacked extension (real fixture captures `19 elemen / 11 teks / 2 kotak`; a page with 470 extra tiles shows `402 / 4 / 395` plus the amber `Hasil terpotong.` block; the popup's own tab triggers the unsupported-page error; every visible text node measured >= 4.5 : 1 in both themes, min 5.10 : 1 light / 4.81 : 1 dark hover; no horizontal overflow at 320 px; `npm run test:e2e` still passes through the real popup button). See [Popup UI](#popup-ui) |
+| Real site: live `github.com/aindragt/CodeToFrame` captured by the unpacked extension, pasted into a new Figma Desktop file | proven, measured (v0.3.2: 200 layers pasted, 200/200 identical in the clipboard copy-back: 136 `FRAME`, 56 `TEXT`, 8 `ROUNDED_RECTANGLE`; v0.4.0: 1013 layers pasted, 1013/1013 identical: 620 `FRAME`, 316 `TEXT`, 77 `ROUNDED_RECTANGLE`, 63 `IMAGE` fills with the same 42 hashes, 88 strokes, 13 shadows, 11,679 characters of text; see [Real site](#real-site-githubcomaindragtcodetoframe)) |
+| Capture completeness (v0.4.0): inline `<svg>` icons rasterised at 4x (computed styles, `currentColor`, `<use>` symbols, `url(#id)` gradients), `::before`/`::after` text and boxes, mixed-colour / `double` / `outline` border bars, `<br>` and `pre` text, 2000-element / 48-level limits | proven in Chrome 159 (unit cases in `tools/dom-convert-test.mjs`; pixels sampled from the rasterised PNGs for `currentColor`, `<use>` and gradient fills) and on the live GitHub page (202 -> 1015 `nodeChanges`, 72/576 -> 563/576 visible text tokens, paste + copy-back 1013/1013 identical; see [Real site](#real-site-githubcomaindragtcodetoframe)) |
+| Extension popup UI: idle, capturing, success, truncated and error states, light and dark, 360 px and 320 px | fixed in v0.3.3, copy updated in v0.4.0; driven in Chrome 159 with the unpacked extension (real fixture captures `19 elemen / 11 teks / 2 kotak`; a page with 2150 extra tiles shows `2002 / 4 / 1995` plus the amber `Hasil terpotong. Halaman melewati batas 2000 elemen atau 48 level` block; the popup's own tab triggers the unsupported-page error; every visible text node measured >= 4.5 : 1 in both themes, min 5.10 : 1 light / 4.81 : 1 dark hover; no horizontal overflow at 320 px; `npm run test:e2e` still passes through the real popup button). See [Popup UI](#popup-ui) |
 | Kerning from `GPOS` (`kern` feature: PairPos formats 1 and 2, extension lookups) and the legacy `kern` table (format 0) | proven in Figma, measured (bundled Inter pairs match Chrome/HarfBuzz exactly; `AVATAR To` glyph x 0/49.727/99.453/147.852/192.695/247.891/321.875/367.266; Figma ink width 510 vs Chrome 511 px, unkerned 549; see `STATUS-PASTE.md`) |
 | Bundled Inter weights: Regular, Medium, SemiBold, Bold | proven |
 | Labels inside styled spans/buttons (badges, pills) | proven |
@@ -131,6 +132,70 @@ Desktop file (`Untitled`). The team file `PBL` was not touched.
   "Sign up" pill is a 75 x 32 white frame (radius 6) with a black `Sign up`
   text layer inside it, matching the page.
 
+### v0.4.0 re-capture: capture completeness
+
+Same live URL, same day, dark theme, captured by the unpacked extension with
+the v0.4.0 converter (engine and scene JSON unchanged). The page had 1038
+visible elements, 67 inline `<svg>` roots, 12 pseudo-elements (1 `::before`,
+11 `::after`), 2 tables (22 rows, 73 cells), 12 `<img>` elements and a 7799 px
+scroll height.
+
+| | v0.3.3 converter | v0.4.0 converter |
+|---|---|---|
+| `nodeChanges` in the payload | 202 | 1015 |
+| Layers | 200 | 1013 |
+| `FRAME` / `TEXT` / `ROUNDED_RECTANGLE` | 136 / 56 / 8 | 620 / 316 / 77 |
+| Image fills | 0 | 63 (53 inline-SVG icons + 10 `<img>`) |
+| Stroke nodes | 10 | 88 (64 with independent side widths, 24 uniform) |
+| Effect nodes | 4 | 13 |
+| Characters of text | 754 | 11,679 |
+| Visible DOM text tokens in the scene | 72 / 576 (12.5 %) | 563 / 576 (97.7 %) |
+| Clipboard HTML | 112,607 chars | 1,534,853 chars |
+| Deepest converted node | cut at depth 24 | depth 35 (cap 48) |
+
+- **What the old capture lost.** The v0.3.3 scene had no README (the
+  `div.Box_1__CzsAnb` README area was cut at the 24-level cap and came out as a
+  single `ROUNDED_RECTANGLE`), no icons or logos, no table borders, no
+  pseudo-element bars or badges and no code-block line breaks. The DOM probe
+  showed why: all 67 icons are inline `<svg>` (not `<img>`), the README table
+  uses `border-collapse: collapse` with `td` borders and a second table uses
+  `separate` with cell backgrounds, and GitHub's underline and breadcrumb marks
+  are `::after` boxes with `content: ""`.
+- **In-page `captureScene()` run.** 767 converted elements (316 text, 77 rects,
+  11 skipped, 60 images, 5 images skipped, 0 fonts, not truncated), 67 inline
+  SVGs collected and rasterised to 47 unique PNGs (699,010 bytes), 19 image URLs
+  (14 loaded; GitHub avatars refuse CORS and are skipped), scene JSON 1,050,371
+  chars with 899,564 chars of base64 images. Timings in the tab: collect 93 ms,
+  images + fonts 2342 ms, inline SVGs 449 ms, convert 3347 ms, total 6230 ms.
+- **Text coverage.** 563 of 576 DOM text tokens appear in the scene. The 13
+  missing are words the page never paints — `sr-only` headings (`Navigation
+  Menu`, `Latest commit`, `History`, `Folders and files`, `Topics`, `Watchers`,
+  `Footer`, ...) — or tokenizer joins (`Fork` + `0` is `Fork0` in `innerText`
+  but two layers `Fork` and `0` in the scene; same for `Star0`). Visible text
+  that was missing before is present now: the sidebar Languages list
+  (`HTML 51.2 %`, `JavaScript 24.4 %`, `Rust 20.8 %`, `PowerShell 3.6 %` with
+  their colour dots), the `Fork 0` / `Star 0` counters, README headings, code
+  blocks (`npm run build`, `npm test`, ...) and table cells.
+- **Paste and copy-back.** The new payload was pasted with `Ctrl+V` into a new
+  scratch Figma Desktop file (`Untitled`; the team file `PBL` was not touched):
+  frame `body.logged-out`, 1264.8 x 7799.15 px, fill `#0D1117`, with icons,
+  README screenshots and tables visible. After `Ctrl+A` + `Ctrl+C` Figma
+  returned 1016 `nodeChanges`: the same 1013 layers (`FRAME` 620,
+  `ROUNDED_RECTANGLE` 77, `TEXT` 316) plus `DOCUMENT`, the page `CANVAS` and
+  `Internal Only Canvas`. Compared by `(type, name)`: 0 missing, 0 extra,
+  0 size differences, 0 text differences (11,679 characters), fills SOLID 471
+  and IMAGE 63 in both, the same 42 unique image hashes, 88 stroke nodes,
+  13 effect nodes and the same font multiset (`Inter` Regular 246, SemiBold 56,
+  Medium 13, Bold 1).
+- **Limits seen on this page.** All text is still `Inter`: the page declares 0
+  usable `@font-face` rules (only "Noto Sans Backtick Fix" with `local()`
+  sources; all 24 stylesheets readable), and its computed `Mona Sans VF` is a
+  locally installed font a content script cannot read. 5 of 19 image URLs did
+  not load: 3 `avatars.githubusercontent.com` avatar sizes and 2
+  `camo.githubusercontent.com` README images refuse CORS, so they are skipped
+  and counted in `stats.imagesSkipped`. Icons are PNG image fills at 4x, not
+  vector nodes.
+
 ## Popup UI
 
 `extension/popup.html`, `extension/popup.css` and `extension/popup.js` were
@@ -145,8 +210,9 @@ by the real `Ctrl+Shift+E` shortcut (the same path as
 - **States, from real captures.** A local fixture page captured through the
   popup button returned `19 elemen / 11 teks / 2 kotak` and rendered the green
   success panel with the three-column count strip and "Sekarang buka Figma dan
-  tekan Ctrl+V."; a page with 470 extra tiles hit the cap (`402 elemen / 4 teks /
-  395 kotak`) and added the amber `Hasil terpotong.` block. Clicking the button
+  tekan Ctrl+V."; a page with 2150 extra tiles hit the cap (`2002 elemen / 4
+  teks / 1995 kotak`) and added the amber `Hasil terpotong. Halaman melewati
+  batas 2000 elemen atau 48 level` block. Clicking the button
   while the popup's own tab was active produced the unsupported-page error
   (`Halaman ini tidak didukung`, `#status` carries `.bad`, body explains
   `chrome://` and Web Store). The capturing state was held open with a pending
@@ -209,8 +275,16 @@ Two rules that came out of getting the measurement wrong first:
   engine breaks lines with the matched page font's advances and kerning (or
   Inter's when falling back). A line can still break one word earlier or later
   when the fallback font differs in width from the browser's font (for example
-  Arial on the page vs Inter in Figma). Single-line text is shipped unwrapped.
-  Explicit `<br>` line breaks are flattened to spaces.
+  Arial on the page vs Inter in Figma). Single-line text is shipped unwrapped;
+  `white-space: pre` and `nowrap` never send a width and are never re-centered
+  as a snug pill.
+- **Line breaks and white space.** A `<br>` becomes a real `\n` in normal,
+  `nowrap` and `pre-line` text (runs of `<br>` are capped at two, so one blank
+  line at most). `white-space: pre`, `pre-wrap` and `break-spaces` keep source
+  spaces (indentation, aligned columns) and newlines; trailing spaces before a
+  newline are trimmed. Text origins are measured from the folded text nodes
+  only, so visually hidden or inline-block sibling boxes cannot pull a text
+  layer sideways.
 - **Positioning.** Text layers are anchored at the line's content-area top with
   an explicit baseline distance from the browser's `fontBoundingBoxAscent` (no
   extra half-leading or `+1` nudge). With a matched page font, glyph ink lines
@@ -233,8 +307,18 @@ Two rules that came out of getting the measurement wrong first:
   `[0.01, 4.8]` gave dots of ~3.4 x 2.4px with period 4.83px and 1.4px gaps —
   slightly oval and tighter than Chrome's round 2.4px dots with 2.4px gaps).
   Borders with `double`, `groove`, `ridge`, `inset`, `outset`, or mixed
-  colours/styles across sides are skipped entirely rather than approximated.
-  Chrome snaps border widths to device pixels on scaled displays (a CSS 2px
+  colours/styles across sides cannot be one Figma stroke paint (one colour and
+  one dash pattern per node), so since v0.4.0 they are drawn as **bar rect
+  children** of the element's frame: top/bottom bars span the full width,
+  left/right bars fill the space between them (CSS corners). `double` is two
+  bars of `w / 3` with a `w / 3` gap; `groove`/`ridge`/`inset`/`outset` and the
+  dashed/dotted sides of a mixed border become solid bars; bars are square (no
+  border radius). CSS `outline` (`solid`, `dashed`, `dotted`) becomes four bars
+  around the border box using `outline-offset` and `outline-width`;
+  `outline-style: auto` is skipped. Bars are synthetic children and do not
+  count in `stats.elements`. Unit assertions in `tools/dom-convert-test.mjs`
+  (`#doubleborder` = 8 bars, `#mixedstyle` = 4, `#mixedcolors` = 3 bars with
+  exact geometry, `#outlinebox` = 4 bars at `-5, -5`). Chrome snaps border widths to device pixels on scaled displays (a CSS 2px
   border is reported and drawn as 1.6px at DPR 1.25), and the converter uses
   the snapped computed values. A rectangle with no CSS border no longer
   inherits the template rectangle's grey border and drop shadow, and a box
@@ -328,11 +412,50 @@ Two rules that came out of getting the measurement wrong first:
   hash/name, drops `dataBlob`, and renders the bitmap). `object-fit` /
   `background-size` map to STRETCH (`fill`, `100% 100%`), FIT (`contain`), FILL
   (`cover`) and TILE (`repeat`); other explicit sizes fall back to FILL. Limits:
-  same-origin, `data:` and CORS-enabled URLs only — a cross-origin image that
+  same-origin, `data:` and CORS-enabled URLs only - a cross-origin image that
   refuses CORS is skipped and counted in `stats.imagesSkipped` (reported in the
-  toast); SVG is rasterised to PNG at its intrinsic size; at most 60 images,
-  2.5 MB per image and 8 MB total. CSS filters, `mask-image`, `border-image` and
-  `image-set()` are not applied.
+  toast); external SVG is rasterised to PNG and small SVG images are upscaled
+  by `min(4, max(1, 128 / longestSide))` (a 16 px icon becomes 64 px); at most
+  120 images, 4 MB per image and 16 MB total. CSS filters, `mask-image`,
+  `border-image` and `image-set()` are not applied.
+- **Inline SVG.** Every visible outermost inline `<svg>` (not a `.svg` file,
+  the DOM elements GitHub uses for Octicons, logos and badges) is cloned,
+  painted with its computed presentation properties as attributes (fill and
+  fill-opacity/rule, stroke and stroke-opacity/width/linecap/linejoin/
+  dasharray/dashoffset/miterlimit, opacity, visibility, clip-rule, stop-color,
+  stop-opacity, color, paint-order, vector-effect, shape-rendering, text-anchor,
+  dominant-baseline, font properties, letter-spacing), and drawn to a canvas
+  through a blob URL at 4x its CSS box (longest side capped at 1024 px). Fill,
+  stroke, opacity, stop and vector-effect are baked on `<defs>`/`<symbol>`
+  contents and copied `<use>` targets; inherited paint is left to flow from the
+  `<use>` that instantiates them. `<use href="#id">` / `xlink:href` targets are
+  copied into a generated `<defs>` (with their ancestors' defs) when they are
+  not inside the svg, and `url(#id)` references in attributes or CSS are
+  resolved the same way for gradients, clip paths, masks, patterns, markers and
+  filters. The PNG is hashed with SHA-1 into the image bank; identical markup
+  at the same CSS size is rasterised once and only used hashes are shipped.
+  Limits: 150 inline SVGs per page, 4 MB per raster, 16 MB total; external
+  sprite URLs and `image-set()` are not fetched. The DOM children of `<svg>`
+  are never walked as boxes. Unit pixels in `tools/dom-convert-test.mjs`:
+  `currentColor` fill `51,102,153,255`, a `<use>` symbol from a hidden sprite
+  `204,0,0,255`, and an internal `url(#g1)` linear gradient at 96x96 / 64x64.
+- **Pseudo-elements.** `::before` and `::after` are read from
+  `getComputedStyle(el, pseudo)`. Inline-display pseudos whose `content` yields
+  text are folded into the host's text run in reading order (`>> Hello`,
+  including inside folded inline children); positioned/block pseudos become
+  child nodes of the host with background, radius, border (stroke or bars),
+  shadow, opacity, text and `content: url(...)` image layers.
+  `absolute`/`fixed` pseudos are placed against the padding box of the nearest
+  positioned ancestor including the host itself, `static`/`relative`/`sticky`
+  at the host's content box with the pseudo's offsets/margins; auto-sized
+  generated boxes are measured on a canvas with the pseudo's font, and the
+  frame size adds padding/border when box-sizing is content-box (Chrome
+  resolves an absolute pseudo's computed width/height as the used content-box
+  size). `content` strings are decoded with CSS escapes (`\A` -> newline);
+  `attr(name)` is substituted from the host attribute; a single `url(...)`
+  becomes an image layer. Pseudos with `content: none/normal`, `display:
+  none`, hidden visibility, `content-visibility: hidden` or zero opacity paint
+  nothing and are skipped; `content: counter(...)` is not evaluated.
 - **Clipboard HTML.** Chrome rewrites the clipboard HTML it is given, so the
   payload always arrives with escaped markers. Figma handles it; anything reading
   the clipboard as a raw string would not.
@@ -342,9 +465,19 @@ Two rules that came out of getting the measurement wrong first:
   `opacity:0`, `content-visibility:hidden`) and visually hidden `sr-only`
   labels (a 1-2 px box with overflow hidden/clip, `clip: rect(...)` or a
   `clip-path`) contribute no layers and no text; a 2 x 2 px or smaller box that
-  is not clipped is still captured (elements are capped at 400 per scene).
-- **Scene caps.** Scenes are capped at 400 elements and 24 levels deep, so a huge
-  page is truncated rather than dropped.
+  is not clipped is still captured (elements are capped at 2000 per scene).
+- **Scene caps.** Scenes are capped at 2000 elements and 48 levels deep, so a
+  huge page is truncated rather than dropped; the 2000th element sets
+  `stats.truncated` and the popup shows the amber `Hasil terpotong.` warning.
+  The live GitHub capture sits at 767 converted elements and depth 35, under
+  both caps. Unit cases: 2150 tiles truncate at exactly 2000 elements, a
+  40-level deep box converts without truncation.
+- **System fonts.** An extension content script cannot read a font installed
+  on the visitor's machine; only fonts the page itself declares with
+  `@font-face` can be sent. When a page's computed family resolves to a local
+  system font (for example the live GitHub page's `Mona Sans VF`, with 0
+  usable `@font-face` rules on the page), every text node falls back to bundled
+  Inter, so the layers are Inter and widths can differ from the browser.
 - **Figma schema.** The engine targets Figma's schema v110. If Figma changes it,
   the payload needs re-deriving from a fresh capture; `cargo test` will not catch
   that on its own.

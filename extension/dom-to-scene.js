@@ -9,8 +9,8 @@
 (() => {
   const NS = (globalThis.CodeToFrame = globalThis.CodeToFrame ?? {});
 
-  const MAX_DEPTH = 24;
-  const MAX_NODES = 400;
+  const MAX_DEPTH = 48;
+  const MAX_NODES = 2000;
 
 /** Nilai px dari computed style, atau 0 bila bukan angka. */
 function px(value) {
@@ -65,50 +65,139 @@ function hexWithAlpha(c) {
 }
 
 /**
- * CSS border -> { color, widths: [top, right, bottom, left], style } or null.
- *
- * All visible sides must share one colour and one style, because Figma's
- * `strokePaints` is a single paint for the whole box. Widths may differ per
- * side: they become Figma's independent border weights. Sides with width 0
- * (or style `none`/`hidden`) are dropped. Styles other than
- * solid/dashed/dotted (double, groove, ridge, inset, outset) skip the whole
- * border rather than being approximated with a wrong shape.
+ * One entry per visible side of a CSS border: `{ w, style, color }`, or null.
+ * Sides with width 0, style none/hidden or a transparent colour are dropped.
  */
-function borderInfo(style) {
-  const sides = [
+function borderSides(style) {
+  const keys = [
     ["borderTopWidth", "borderTopStyle", "borderTopColor"],
     ["borderRightWidth", "borderRightStyle", "borderRightColor"],
     ["borderBottomWidth", "borderBottomStyle", "borderBottomColor"],
     ["borderLeftWidth", "borderLeftStyle", "borderLeftColor"],
   ];
-  const widths = [0, 0, 0, 0];
-  let color = null;
-  let kind = null;
-  let any = false;
+  const sides = [null, null, null, null];
   for (let i = 0; i < 4; i++) {
-    const [wk, sk, ck] = sides[i];
+    const [wk, sk, ck] = keys[i];
     const w = px(style[wk]);
     const s = style[sk];
     if (w <= 0 || s === "none" || s === "hidden") continue;
-    if (s !== "solid" && s !== "dashed" && s !== "dotted") return null;
-    const h = hexWithAlpha(parseColor(style[ck]));
-    if (!h) return null;
-    if (color === null) {
-      color = h;
-      kind = s;
-    } else if (color !== h || kind !== s) {
-      return null;
-    }
-    widths[i] = Math.round(w * 100) / 100;
-    any = true;
+    const color = hexWithAlpha(parseColor(style[ck]));
+    if (!color) continue;
+    sides[i] = { w: Math.round(w * 100) / 100, style: s, color };
   }
-  if (!any) return null;
-  return { color, widths, style: kind };
+  return sides;
 }
 
-/** Flat JSON border fields shared by frame and rect. */
+const ENGINE_BORDER_STYLES = new Set(["solid", "dashed", "dotted"]);
+
+/**
+ * CSS border -> a drawing plan. Figma's stroke is one paint for the whole box,
+ * so it only fits borders whose visible sides share one colour and one of
+ * solid/dashed/dotted:
+ *
+ *   { kind: "stroke", color, widths: [t, r, b, l], style }
+ *     Drawn by the engine as an inside stroke (independent widths, dash pattern).
+ *   { kind: "bars", bars: [{ name, x, y, width, height, fill }] }
+ *     Mixed colours/styles, `double`, or styles the engine cannot stroke
+ *     (groove/ridge/inset/outset): drawn as plain bar rects in the element's
+ *     own box, top/bottom spanning the full width and left/right between them,
+ *     like CSS corners. A dashed/dotted side inside a mixed border becomes a
+ *     solid bar. `double` becomes two bars of w/3 with a gap of w/3.
+ *   null  nothing visible.
+ *
+ * `bars` coordinates are relative to the element's border box (may be negative
+ * for an outline). Outlines use the same ring idea outside the border box.
+ */
+function borderPlan(style, width, height) {
+  const sides = borderSides(style);
+  const visible = sides.filter(Boolean);
+  if (visible.length === 0) return null;
+  const first = visible[0];
+  const uniform = visible.every((s) => s.color === first.color && s.style === first.style);
+  if (uniform && ENGINE_BORDER_STYLES.has(first.style)) {
+    return {
+      kind: "stroke",
+      color: first.color,
+      widths: sides.map((s) => (s ? s.w : 0)),
+      style: first.style,
+    };
+  }
+
+  const bars = [];
+  const add = (name, x, y, w, h, fill) => {
+    if (w > 0.01 && h > 0.01) {
+      bars.push({
+        name,
+        x: round2(x),
+        y: round2(y),
+        width: round2(w),
+        height: round2(h),
+        fill,
+      });
+    }
+  };
+  const [top, right, bottom, left] = sides;
+  const y0 = top ? top.w : 0;
+  const y1 = height - (bottom ? bottom.w : 0);
+  // Each side is one bar, or two bars of w/3 for `double`.
+  const pieces = (w, style) =>
+    style === "double" ? [[0, w / 3], [2 * w / 3, w / 3]] : [[0, w]];
+  for (const [off, thick] of top ? pieces(top.w, top.style) : []) {
+    add("border-top", 0, off, width, thick, top.color);
+  }
+  for (const [off, thick] of bottom ? pieces(bottom.w, bottom.style) : []) {
+    add("border-bottom", 0, height - bottom.w + off, width, thick, bottom.color);
+  }
+  for (const [off, thick] of left ? pieces(left.w, left.style) : []) {
+    add("border-left", off, y0, thick, y1 - y0, left.color);
+  }
+  for (const [off, thick] of right ? pieces(right.w, right.style) : []) {
+    add("border-right", width - right.w + off, y0, thick, y1 - y0, right.color);
+  }
+  return bars.length > 0 ? { kind: "bars", bars } : null;
+}
+
+/**
+ * CSS `outline` as four border-box-relative bars around the element, or [].
+ * `outline-offset` moves the inner edge of the ring away from (positive) or
+ * into (negative) the border box; the ring is `outline-width` thick.
+ */
+function outlineBars(style, width, height) {
+  const s = style.outlineStyle;
+  if (!s || !ENGINE_BORDER_STYLES.has(s)) return [];
+  const w = px(style.outlineWidth);
+  if (w <= 0) return [];
+  const color = hexWithAlpha(parseColor(style.outlineColor));
+  if (!color) return [];
+  const off = px(style.outlineOffset);
+  const outerX = -off - w;
+  const outerY = -off - w;
+  const outerW = width + 2 * (off + w);
+  const outerH = height + 2 * (off + w);
+  if (outerW <= 0 || outerH <= 0) return [];
+  const bars = [];
+  const add = (name, x, y, bw, bh) => {
+    if (bw > 0.01 && bh > 0.01) {
+      bars.push({
+        name,
+        x: round2(x),
+        y: round2(y),
+        width: round2(bw),
+        height: round2(bh),
+        fill: color,
+      });
+    }
+  };
+  add("outline-top", outerX, outerY, outerW, w);
+  add("outline-bottom", outerX, outerY + outerH - w, outerW, w);
+  add("outline-left", outerX, outerY + w, w, outerH - 2 * w);
+  add("outline-right", outerX + outerW - w, outerY + w, w, outerH - 2 * w);
+  return bars;
+}
+
+/** Flat JSON border fields shared by frame and rect (stroke plans only). */
 function borderFields(border) {
-  if (!border) return {};
+  if (!border || border.kind !== "stroke") return {};
   const [t, r, b, l] = border.widths;
   const uniform = t === r && r === b && b === l;
   return {
@@ -1441,16 +1530,35 @@ function measureImage(src) {
   });
 }
 
-function rasterizeSvg(src) {
+/**
+ * Pixel size for a rasterised SVG: `scale` times the CSS box, capped so the
+ * longest side stays at 1024 px (crisp icons without huge bitmaps).
+ */
+function rasterSize(width, height, scale) {
+  const longest = Math.max(width, height) || 1;
+  const k = Math.min(scale, 1024 / longest);
+  return {
+    width: Math.max(1, Math.round(width * k)),
+    height: Math.max(1, Math.round(height * k)),
+  };
+}
+
+/**
+ * Rasterise SVG bytes to PNG. `scale` > 1 renders the vector at a larger
+ * bitmap (icons then stay sharp when the image fill is scaled or exported);
+ * the default is the old natural-size raster.
+ */
+function rasterizeSvg(src, scale = 1) {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
       const width = img.naturalWidth || 300;
       const height = img.naturalHeight || 150;
+      const target = rasterSize(width, height, Math.max(1, scale));
       try {
         const canvas = document.createElement("canvas");
-        canvas.width = Math.max(1, Math.round(width));
-        canvas.height = Math.max(1, Math.round(height));
+        canvas.width = target.width;
+        canvas.height = target.height;
         const ctx = canvas.getContext("2d");
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         canvas.toBlob(async (blob) => {
@@ -1466,14 +1574,16 @@ function rasterizeSvg(src) {
   });
 }
 
-const MAX_IMAGE_BYTES = 2_500_000;
-const MAX_TOTAL_IMAGE_BYTES = 8_000_000;
-const MAX_IMAGE_COUNT = 60;
+const MAX_IMAGE_BYTES = 4_000_000;
+const MAX_TOTAL_IMAGE_BYTES = 16_000_000;
+const MAX_IMAGE_COUNT = 120;
+const MAX_INLINE_SVG_COUNT = 150;
 
 /**
  * URLs that would become image layers under `root`: every visible <img>
- * (currentSrc, the srcset pick the browser actually shows) and every
- * `url(...)` layer of computed background-image.
+ * (currentSrc, the srcset pick the browser actually shows), every `url(...)`
+ * layer of computed background-image and background/`content: url(...)` of
+ * visible ::before/::after pseudo-elements.
  */
 function collectImageUrls(root) {
   const win = root.ownerDocument.defaultView;
@@ -1485,6 +1595,13 @@ function collectImageUrls(root) {
       out.push(u);
     }
   };
+  const addBg = (image) => {
+    if (!image || !image.includes("url(")) return;
+    for (const l of splitTopLevel(image, ",")) {
+      const u = parseUrlLayer(l);
+      if (u) add(u);
+    }
+  };
   const visit = (el) => {
     if (!el || el.nodeType !== 1) return;
     if (SKIP_TAGS.has(el.tagName)) return;
@@ -1493,11 +1610,16 @@ function collectImageUrls(root) {
       if (url && el.complete && el.naturalWidth > 0) add(url);
     }
     const cs = win.getComputedStyle(el);
-    if (cs && cs.backgroundImage && cs.backgroundImage.includes("url(")) {
-      for (const l of splitTopLevel(cs.backgroundImage, ",")) {
-        const u = parseUrlLayer(l);
-        if (u) add(u);
-      }
+    if (cs) addBg(cs.backgroundImage);
+    // Pseudo-elements can paint their own background image or `content: url(...)`.
+    for (const pseudo of ["::before", "::after"]) {
+      const ps = win.getComputedStyle(el, pseudo);
+      if (!ps || !ps.content || ps.content === "none" || ps.content === "normal") continue;
+      if (ps.display === "none" || ps.visibility === "hidden" || ps.visibility === "collapse") continue;
+      if (ps.opacity !== "" && Number(ps.opacity) === 0) continue;
+      addBg(ps.backgroundImage);
+      const u = parsePseudoContent(ps.content).url;
+      if (u) add(u);
     }
     for (const c of el.children) visit(c);
   };
@@ -1539,7 +1661,12 @@ async function loadImages(urls) {
       if (mime === "image/svg+xml" || looksLikeSvg(bytes)) {
         const blobUrl = URL.createObjectURL(new Blob([bytes], { type: "image/svg+xml" }));
         try {
-          const raster = await rasterizeSvg(blobUrl);
+          const natural = await measureImage(blobUrl);
+          const longest = Math.max(natural?.width || 0, natural?.height || 0);
+          // Small icons are rendered at 4x (up to 128 px) so the vector stays
+          // sharp; larger artwork keeps its natural size.
+          const scale = longest > 0 ? Math.min(4, Math.max(1, 128 / longest)) : 1;
+          const raster = await rasterizeSvg(blobUrl, scale);
           if (!raster) continue;
           bytes = raster.bytes;
           dims = { width: raster.width, height: raster.height };
@@ -1567,7 +1694,321 @@ async function loadImages(urls) {
       // Network error, CORS refusal or undecodable bytes: skip this image.
     }
   }
-  return { byUrl, data };
+  return { byUrl, data, bytes: total };
+}
+
+// ---------------------------------------------------------------------------
+// Inline SVG
+//
+// An inline <svg> is a leaf image in the scene: its markup is cloned, every
+// element's computed presentation styles are baked into attributes (external
+// page CSS does not exist inside an SVG blob), fragment references
+// (`<use href="#icon">`, `url(#grad)`, clip paths) are resolved from the
+// document when they live in another sprite, and the result is rasterised at
+// 4x the CSS box (capped at 1024 px) into the same image bank as <img> and
+// background images. Figma gets a sharp bitmap per icon; editable vector nodes
+// are a later engine feature.
+// ---------------------------------------------------------------------------
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const XLINK_NS = "http://www.w3.org/1999/xlink";
+
+function isSvgRoot(el) {
+  return !!el && el.namespaceURI === SVG_NS && el.localName === "svg";
+}
+
+/** Outermost rendered <svg> elements under `root` (not those inside an svg). */
+function collectInlineSvgs(root) {
+  const win = root.ownerDocument.defaultView;
+  const out = [];
+  const visit = (el) => {
+    if (!el || el.nodeType !== 1) return;
+    if (SKIP_TAGS.has(el.tagName)) return;
+    if (isSvgRoot(el)) {
+      if (el !== root && out.length < MAX_INLINE_SVG_COUNT) {
+        const cs = win.getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        if (
+          cs.display !== "none" &&
+          cs.visibility !== "hidden" &&
+          cs.visibility !== "collapse" &&
+          !(cs.opacity !== "" && Number(cs.opacity) === 0) &&
+          r.width > 0 && r.height > 0 &&
+          !(r.width <= 2 && r.height <= 2)
+        ) {
+          out.push(el);
+        }
+      }
+      return;
+    }
+    for (const c of el.children) visit(c);
+  };
+  visit(root);
+  return out;
+}
+
+const SVG_BAKE_PROPS = [
+  "fill", "fill-opacity", "fill-rule", "stroke", "stroke-opacity", "stroke-width",
+  "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset",
+  "stroke-miterlimit", "opacity", "visibility", "clip-rule", "stop-color",
+  "stop-opacity", "color", "paint-order", "vector-effect", "shape-rendering",
+  "text-anchor", "dominant-baseline", "font-family", "font-size", "font-weight",
+  "font-style", "letter-spacing",
+];
+
+// Non-inherited presentation properties. They are safe to bake on elements
+// inside <defs>/<symbol> and on <use> targets copied from a sprite: inherited
+// paint (fill, stroke, color, font...) must keep flowing from the <use> that
+// instantiates the symbol, not from the hidden sprite's own context.
+const SVG_DEF_BAKE_PROPS = new Set(["opacity", "stop-color", "stop-opacity", "vector-effect"]);
+const SVG_DEF_HOSTS =
+  "defs,symbol,clipPath,mask,pattern,marker,linearGradient,radialGradient";
+
+/**
+ * Copy the computed presentation styles of `orig` and its SVG descendants onto
+ * an identical `clone` tree, as presentation attributes. Inline style
+ * declarations for those properties are removed so the resolved value wins.
+ * Elements inside definition containers (and copied <use> targets, via
+ * `minimal`) only get the non-inherited properties baked.
+ */
+function bakeSvgStyles(orig, clone, win, minimal = false) {
+  const origEls = [orig, ...orig.querySelectorAll("*")];
+  const cloneEls = [clone, ...clone.querySelectorAll("*")];
+  const n = Math.min(origEls.length, cloneEls.length);
+  for (let i = 0; i < n; i++) {
+    const o = origEls[i];
+    const c = cloneEls[i];
+    if (o.namespaceURI !== SVG_NS) continue;
+    const cs = win.getComputedStyle(o);
+    if (!cs) continue;
+    const limited =
+      minimal || (i > 0 && o.closest && o.closest(SVG_DEF_HOSTS) !== null);
+    for (const prop of SVG_BAKE_PROPS) {
+      if (limited && !SVG_DEF_BAKE_PROPS.has(prop)) continue;
+      const v = cs.getPropertyValue(prop);
+      if (v === "") continue;
+      c.setAttribute(prop, v);
+      if (c.hasAttribute("style") && c.style.getPropertyValue(prop) !== "") {
+        c.style.removeProperty(prop);
+      }
+    }
+    // CSS transforms on inner shapes (rotated badges, animated spinners);
+    // skipped on the root, where a CSS transform positions the box itself.
+    if (i > 0) {
+      const tf = cs.transform;
+      if (tf && tf !== "none") c.setAttribute("transform", tf);
+    }
+    if (cs.display === "none") c.setAttribute("display", "none");
+    else if (c.getAttribute("display") === "none") c.removeAttribute("display");
+  }
+}
+
+/**
+ * Make every `#id` reference inside `clone` resolvable inside the standalone
+ * SVG document: ids defined elsewhere in the page (icon sprites, shared
+ * gradients/clip paths) are copied into a <defs> at the top of the clone, with
+ * their computed styles baked. `<use>` elements whose target does not exist at
+ * all lose their href so they render nothing instead of a broken reference.
+ */
+function resolveSvgRefs(clone, doc, win) {
+  const present = new Set();
+  const reindex = () => {
+    present.clear();
+    for (const n of clone.querySelectorAll("[id]")) present.add(n.getAttribute("id"));
+  };
+  reindex();
+  let defs = null;
+
+  const copyTarget = (id, depth) => {
+    if (present.has(id)) return true;
+    if (!id || depth > 6) return false;
+    const target = doc.getElementById(id);
+    if (!target || target.namespaceURI !== SVG_NS) return false;
+    const tc = target.cloneNode(true);
+    // A sprite's own context is not the <use> context: only non-inherited
+    // properties are baked here, paint is inherited from the <use> at render.
+    bakeSvgStyles(target, tc, win, true);
+    if (!defs) {
+      defs = doc.createElementNS(SVG_NS, "defs");
+      clone.insertBefore(defs, clone.firstChild);
+    }
+    defs.appendChild(tc);
+    present.add(id);
+    resolveIn(tc, depth + 1);
+    return true;
+  };
+
+  const resolveIn = (scope, depth) => {
+    const els = [scope, ...scope.querySelectorAll("*")];
+    for (const el of els) {
+      for (const attr of ["href", "xlink:href"]) {
+        const v = el.getAttribute(attr);
+        if (v && v.startsWith("#")) {
+          if (!copyTarget(v.slice(1), depth) && el.localName === "use") {
+            el.removeAttribute(attr);
+          }
+        }
+      }
+      for (const attr of [...el.attributes]) {
+        if (attr.name === "href" || attr.name === "xlink:href") continue;
+        if (!attr.value || !attr.value.includes("url(")) continue;
+        for (const m of attr.value.matchAll(/url\(\s*['"]?#([^'")\s]+)['"]?\s*\)/g)) {
+          copyTarget(m[1], depth);
+        }
+      }
+    }
+  };
+  resolveIn(clone, 0);
+}
+
+/** Standalone SVG text for an inline <svg>, sized to its CSS box. */
+function serializeInlineSvg(el, doc, win) {
+  const box = el.getBoundingClientRect();
+  const w = Math.max(1, Math.round(box.width * 100) / 100);
+  const h = Math.max(1, Math.round(box.height * 100) / 100);
+  const clone = el.cloneNode(true);
+  bakeSvgStyles(el, clone, win);
+  resolveSvgRefs(clone, doc, win);
+  clone.setAttribute("xmlns", SVG_NS);
+  clone.setAttribute("xmlns:xlink", XLINK_NS);
+  if (!clone.hasAttribute("viewBox")) clone.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  clone.setAttribute("width", String(w));
+  clone.setAttribute("height", String(h));
+  // A page rule like `svg { width: 100% }` written inline must not fight the
+  // box size that was just set as attributes.
+  if (clone.hasAttribute("style")) {
+    clone.style.removeProperty("width");
+    clone.style.removeProperty("height");
+    clone.style.removeProperty("transform");
+    if (clone.getAttribute("style") === "") clone.removeAttribute("style");
+  }
+  let text = new XMLSerializer().serializeToString(clone);
+  if (!/^<svg[^>]*\sxmlns=/.test(text)) {
+    text = text.replace(/^<svg/, `<svg xmlns="${SVG_NS}"`);
+  }
+  return { text, width: w, height: h };
+}
+
+function rasterizeSvgText(svgText, cssW, cssH) {
+  const target = rasterSize(cssW, cssH, 4);
+  const url = URL.createObjectURL(new Blob([svgText], { type: "image/svg+xml;charset=utf-8" }));
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = target.width;
+        canvas.height = target.height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+        canvas.toBlob(async (blob) => {
+          if (!blob) return resolve(null);
+          resolve({ bytes: new Uint8Array(await blob.arrayBuffer()), width: canvas.width, height: canvas.height });
+        }, "image/png");
+      } catch {
+        URL.revokeObjectURL(url);
+        resolve(null);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(null);
+    };
+    img.src = url;
+  });
+}
+
+/**
+ * Rasterise `elements` (from collectInlineSvgs) into `bank`:
+ * bank.byEl gets Element -> { hash, width, height }, bytes are merged into
+ * bank.data under their SHA-1 and share the image byte budget. Identical
+ * icon markup at the same size is rasterised once.
+ */
+async function loadInlineSvgs(elements, bank) {
+  if (!bank || !elements || elements.length === 0) return;
+  const doc = elements[0].ownerDocument;
+  const win = doc.defaultView;
+  if (!bank.byEl) bank.byEl = new Map();
+  const cache = new Map();
+  let total = bank.bytes || 0;
+  const limit = Math.min(elements.length, MAX_INLINE_SVG_COUNT);
+  for (let i = 0; i < limit; i++) {
+    const el = elements[i];
+    try {
+      const { text, width: cssW, height: cssH } = serializeInlineSvg(el, doc, win);
+      const key = `${cssW}x${cssH}|${text}`;
+      let entry = cache.get(key);
+      if (entry === undefined) {
+        const raster = await rasterizeSvgText(text, cssW, cssH);
+        if (!raster) {
+          cache.set(key, null);
+          continue;
+        }
+        const hash = sha1Hex(raster.bytes);
+        if (!bank.data[hash]) {
+          if (raster.bytes.length > MAX_IMAGE_BYTES || total + raster.bytes.length > MAX_TOTAL_IMAGE_BYTES) {
+            cache.set(key, null);
+            continue;
+          }
+          total += raster.bytes.length;
+          bank.bytes = total;
+          bank.data[hash] = bytesToBase64(raster.bytes);
+        }
+        entry = { hash, width: raster.width, height: raster.height };
+        cache.set(key, entry);
+      }
+      if (entry) bank.byEl.set(el, entry);
+    } catch {
+      // Unserialisable or undecodable SVG: this icon is skipped, the rest works.
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Pseudo-elements
+// ---------------------------------------------------------------------------
+
+/**
+ * Computed `content` -> { text, url } for ::before/::after. Quoted strings are
+ * concatenated (CSS `content: "a" "b"`), common CSS escapes are decoded, and
+ * a single `url(...)` becomes an image layer. Other tokens (counters, attr())
+ * contribute nothing.
+ */
+function parsePseudoContent(content, el) {
+  if (!content || content === "none" || content === "normal") return { text: "", url: null };
+  let t = content.trim();
+  // `content: attr(data-label)` (tooltips, badges): read the attribute from the
+  // host element and treat it as a quoted string.
+  if (el && t.includes("attr(")) {
+    t = t.replace(/attr\(\s*([-\w]+)\s*(?:,[^)]*)?\)/g, (_, name) => {
+      const v = el.getAttribute ? el.getAttribute(name) : null;
+      return v == null ? '""' : JSON.stringify(String(v));
+    });
+  }
+  const urlMatch = /^url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^)\s]*))\s*\)$/i.exec(t);
+  if (urlMatch) {
+    const raw = urlMatch[1] ?? urlMatch[2] ?? urlMatch[3] ?? "";
+    return { text: "", url: raw.replace(/\\(.)/g, "$1") };
+  }
+  let text = "";
+  const re = /"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'/g;
+  let m;
+  while ((m = re.exec(t)) !== null) {
+    const raw = m[1] ?? m[2] ?? "";
+    text += raw.replace(/\\([0-9a-fA-F]{1,6})\s?|\\(.)/g, (_, hex, ch) => {
+      if (hex) {
+        try {
+          return String.fromCodePoint(parseInt(hex, 16));
+        } catch {
+          return "";
+        }
+      }
+      if (ch === "A" || ch === "a") return "\n";
+      return ch ?? "";
+    });
+  }
+  return { text, url: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -2017,6 +2458,18 @@ async function loadPageFonts(root) {
         wanted.add(f);
       }
     }
+    // Pseudo-elements draw their own text; its font files must travel too.
+    for (const pseudo of ["::before", "::after"]) {
+      const ps = win.getComputedStyle(el, pseudo);
+      if (!ps || !ps.content || ps.content === "none" || ps.content === "normal") continue;
+      if (ps.display === "none" || ps.visibility === "hidden" || ps.visibility === "collapse") continue;
+      if (ps.opacity !== "" && Number(ps.opacity) === 0) continue;
+      const ptext = parsePseudoContent(ps.content).text;
+      if (!ptext.trim()) continue;
+      for (const f of matchFaces(faces, ps.fontFamily, computedWeight(ps), isItalicStyle(ps.fontStyle), ptext)) {
+        wanted.add(f);
+      }
+    }
     for (const c of el.children) visit(c);
   };
   visit(root);
@@ -2162,13 +2615,48 @@ function isInlineTextLike(el, win) {
   // A replaced element (an <img> is display:inline by default) is its own box,
   // never text to fold into the parent run.
   if (el.tagName === "IMG") return false;
+  // Inline <svg> is a leaf image node, not a wrapper around HTML text.
+  if (el.namespaceURI === SVG_NS) return false;
   const style = win.getComputedStyle(el);
   if (!isRendered(el, win)) return true;
   if (isSrOnly(el, style)) return true;
   if (!style.display.startsWith("inline")) return false;
   if (parseColor(style.backgroundColor) || px(style.borderTopLeftRadius) > 0) return false;
   if (style.backgroundImage && style.backgroundImage !== "none") return false;
+  // An inline wrapper can only be folded when everything inside it can be
+  // gathered as text. A box child (img, svg, badge, block, or an inline-flex
+  // whose children are blockified) would be dropped if the wrapper were
+  // folded, so the wrapper has to become a frame of its own instead.
+  for (const child of el.children) {
+    if (SKIP_TAGS.has(child.tagName)) continue;
+    if (!isRendered(child, win) || isSrOnly(child, win.getComputedStyle(child))) continue;
+    if (!isInlineTextLike(child, win)) return false;
+  }
   return true;
+}
+
+/**
+ * Text drawn by inline ::before/::after pseudo-elements of `el`. Those are
+ * glyphs in the same line as the element's text (quotes, bullets, arrows,
+ * badge words), so they are folded into the text run in reading order instead
+ * of becoming separate positioned nodes. Positioned/block pseudo text is
+ * handled by pseudoNode().
+ */
+function inlinePseudoText(el, win) {
+  let before = "";
+  let after = "";
+  for (const pseudo of ["::before", "::after"]) {
+    const ps = win.getComputedStyle(el, pseudo);
+    if (!ps || !ps.content || ps.content === "none" || ps.content === "normal") continue;
+    if (!(ps.display || "").startsWith("inline")) continue;
+    if (ps.visibility === "hidden" || ps.visibility === "collapse") continue;
+    if (ps.opacity !== "" && Number(ps.opacity) === 0) continue;
+    const parsed = parsePseudoContent(ps.content, el);
+    if (!parsed.text || parsed.url) continue;
+    if (pseudo === "::before") before += parsed.text;
+    else after += parsed.text;
+  }
+  return { before, after };
 }
 
 function collectText(node, win) {
@@ -2178,13 +2666,17 @@ function collectText(node, win) {
       out += child.textContent;
     } else if (child.nodeType === Node.ELEMENT_NODE) {
       if (child.tagName === "BR") {
-        out += " ";
+        // A line-break marker, turned back into "\n" after whitespace collapsing
+        // (a real newline inside a text node is just a space under normal
+        // white-space, while a <br> always breaks the line).
+        out += "\u0000";
       } else if (SKIP_TAGS.has(child.tagName) || !isRendered(child, win) || isSrOnly(child, win.getComputedStyle(child))) {
         // Script payloads, display:none flashes, visually-hidden labels: their
         // text is never painted, so it must not be folded into a parent run.
         continue;
       } else if (isInlineTextLike(child, win)) {
-        out += collectText(child, win);
+        const folded = inlinePseudoText(child, win);
+        out += folded.before + collectText(child, win) + folded.after;
       }
     }
   }
@@ -2202,7 +2694,35 @@ function collectText(node, win) {
  * weight; keeping every word once beats losing half the sentence.
  */
 function ownText(el, win) {
-  return collectText(el, win).replace(/\s+/g, " ").trim();
+  const folded = inlinePseudoText(el, win);
+  const raw = folded.before + collectText(el, win) + folded.after;
+  if (!raw) return "";
+  const ws = (win.getComputedStyle(el).whiteSpace || "").toLowerCase();
+  let out;
+  if (ws === "pre" || ws === "pre-wrap" || ws === "break-spaces") {
+    // Source whitespace and newlines are content. <br> is a newline too.
+    out = raw
+      .replace(/\u0000/g, "\n")
+      .replace(/[ \t]+(?=\n)/g, "")
+      .replace(/\n+$/, "");
+  } else if (ws === "pre-line") {
+    out = raw
+      .replace(/[ \t\f\r\n]+/g, " ")
+      .replace(/ *\u0000 */g, "\u0000")
+      .replace(/\u0000+/g, (m) => "\n".repeat(Math.min(m.length, 2)))
+      .replace(/\u0000/g, "\n")
+      .replace(/^[ \n]+|[ \n]+$/g, "");
+  } else {
+    // Normal / nowrap: collapse runs of white space to one space, but keep
+    // each <br> as a line break (two consecutive breaks make a blank line).
+    out = raw
+      .replace(/[ \t\f\r\n]+/g, " ")
+      .replace(/ *\u0000 */g, "\u0000")
+      .replace(/\u0000+/g, (m) => "\n".repeat(Math.min(m.length, 2)))
+      .replace(/\u0000/g, "\n")
+      .replace(/^[ \n]+|[ \n]+$/g, "");
+  }
+  return out.trim() ? out : "";
 }
 
 /**
@@ -2212,9 +2732,31 @@ function ownText(el, win) {
  * from what the browser shows. A Range measures the first line box instead.
  */
 function textOrigin(el, win) {
-  const range = el.ownerDocument.createRange();
-  range.selectNodeContents(el);
-  const rects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+  // Measure only the text nodes that ownText() actually folds into the run.
+  // A Range over the whole element also returns the boxes of inline-block
+  // children (counters, dots) and of visually-hidden spans, which can sit
+  // higher or further right than the words themselves.
+  const doc = el.ownerDocument;
+  const rects = [];
+  const addTextRects = (node) => {
+    const range = doc.createRange();
+    range.selectNodeContents(node);
+    for (const r of range.getClientRects()) {
+      if (r.width > 0 && r.height > 0) rects.push(r);
+    }
+  };
+  const walk = (node) => {
+    for (const child of node.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        if (child.textContent.trim()) addTextRects(child);
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        if (child.tagName === "BR" || SKIP_TAGS.has(child.tagName)) continue;
+        if (!isRendered(child, win) || isSrOnly(child, win.getComputedStyle(child))) continue;
+        if (isInlineTextLike(child, win)) walk(child);
+      }
+    }
+  };
+  walk(el);
   if (rects.length > 0) {
     // Topmost rect is the first line (leftmost on ties); min-left alone could
     // pick a lower, more indented line.
@@ -2306,6 +2848,276 @@ function sceneFromElement(root, options = {}) {
     return out;
   }
 
+  // -------------------------------------------------------------------------
+  // Pseudo-elements (::before / ::after)
+  //
+  // Generated boxes are not in the DOM, so they are measured from their
+  // computed style: absolutely positioned ones against the padding box of the
+  // nearest positioned ancestor, flow ones at the host's content box. Their
+  // background, radius, border (stroke or bars), shadow, text and image layers
+  // become ordinary child nodes of the host, painted before its children
+  // (::before) or after its own text (::after).
+  // -------------------------------------------------------------------------
+
+  // The generated box is a child of the host, so a positioned host is its own
+  // containing block; only when the host is static does the search move up.
+  function positionedAncestor(el) {
+    let p = el;
+    while (p) {
+      const cs = win.getComputedStyle(p);
+      if (cs.position !== "static") return { el: p, style: cs };
+      p = p.parentElement;
+    }
+    return null;
+  }
+
+  /**
+   * Border-box size of a generated box. Chrome resolves width/height of an
+   * absolutely positioned pseudo to the used *content-box* size, while an
+   * explicit width on a flow pseudo is the specified content width; either
+   * way content-box sizing has to add padding and border.
+   */
+  function pseudoBoxSize(ps) {
+    let w = px(ps.width);
+    let h = px(ps.height);
+    if (ps.boxSizing !== "border-box") {
+      if (w > 0) {
+        w += px(ps.paddingLeft) + px(ps.paddingRight) + px(ps.borderLeftWidth) + px(ps.borderRightWidth);
+      }
+      if (h > 0) {
+        h += px(ps.paddingTop) + px(ps.paddingBottom) + px(ps.borderTopWidth) + px(ps.borderBottomWidth);
+      }
+    }
+    return { w, h };
+  }
+
+  /** Page coordinates { x, y, w, h } of a generated box. */
+  function pseudoRect(el, hostStyle, ps, hostBox) {
+    const { w, h } = pseudoBoxSize(ps);
+    const pos = ps.position;
+    const leftAuto = ps.left === "auto";
+    const topAuto = ps.top === "auto";
+    const rightAuto = ps.right === "auto";
+    const bottomAuto = ps.bottom === "auto";
+    const mL = px(ps.marginLeft);
+    const mR = px(ps.marginRight);
+    const mT = px(ps.marginTop);
+    if (pos === "absolute" || pos === "fixed") {
+      let cb;
+      if (pos === "absolute") {
+        const anc = positionedAncestor(el);
+        if (anc) {
+          const r = anc.el.getBoundingClientRect();
+          const s = anc.style;
+          cb = {
+            left: r.left + px(s.borderLeftWidth) + win.scrollX,
+            top: r.top + px(s.borderTopWidth) + win.scrollY,
+            right: r.right - px(s.borderRightWidth) + win.scrollX,
+            bottom: r.bottom - px(s.borderBottomWidth) + win.scrollY,
+          };
+        } else {
+          const de = doc.documentElement;
+          cb = {
+            left: 0,
+            top: 0,
+            right: de.clientWidth,
+            bottom: Math.max(de.scrollHeight, win.innerHeight),
+          };
+        }
+      } else {
+        cb = {
+          left: win.scrollX,
+          top: win.scrollY,
+          right: win.scrollX + win.innerWidth,
+          bottom: win.scrollY + win.innerHeight,
+        };
+      }
+      const x = !leftAuto
+        ? cb.left + px(ps.left) + mL
+        : !rightAuto
+          ? cb.right - px(ps.right) - mR - w
+          : cb.left + mL;
+      const y = !topAuto
+        ? cb.top + px(ps.top) + mT
+        : !bottomAuto
+          ? cb.bottom - px(ps.bottom) - px(ps.marginBottom) - h
+          : cb.top + mT;
+      return { x, y, w, h };
+    }
+    // static / relative / sticky: flow position at the host's content box.
+    let x =
+      hostBox.left + win.scrollX + px(hostStyle.borderLeftWidth) + px(hostStyle.paddingLeft) + mL;
+    let y =
+      hostBox.top + win.scrollY + px(hostStyle.borderTopWidth) + px(hostStyle.paddingTop) + mT;
+    if (pos === "relative" || pos === "sticky") {
+      if (!leftAuto) x += px(ps.left);
+      else if (!rightAuto) x -= px(ps.right);
+      if (!topAuto) y += px(ps.top);
+      else if (!bottomAuto) y -= px(ps.bottom);
+    }
+    return { x, y, w, h };
+  }
+
+  /** Baseline distance from the content-box top for a generated text box. */
+  function pseudoBaseline(ps, size) {
+    try {
+      if (!measureCtx) measureCtx = document.createElement("canvas").getContext("2d");
+      if (measureCtx) {
+        measureCtx.font =
+          ps.fontStyle + " " + ps.fontWeight + " " + ps.fontSize + " " + ps.fontFamily;
+        const m = measureCtx.measureText("Mg");
+        const asc = m.fontBoundingBoxAscent || 0;
+        const desc = m.fontBoundingBoxDescent || 0;
+        if (asc > 0) {
+          let lh = size * 1.2;
+          if (ps.lineHeight && ps.lineHeight !== "normal") {
+            const lhv = px(ps.lineHeight);
+            if (lhv > 0) lh = lhv;
+          }
+          return round2(asc + Math.max(0, (lh - (asc + desc)) / 2));
+        }
+      }
+    } catch {}
+    return round2(size * 0.9);
+  }
+
+  function pseudoTextNode(ps, characters, pos, width, height) {
+    const size = px(ps.fontSize) || 16;
+    let lineHeight = 1.2;
+    if (ps.lineHeight && ps.lineHeight !== "normal") {
+      const lh = px(ps.lineHeight);
+      if (lh > 0) lineHeight = Math.round((lh / size) * 1000) / 1000;
+    }
+    const bL = px(ps.borderLeftWidth);
+    const bT = px(ps.borderTopWidth);
+    const padL = px(ps.paddingLeft);
+    const padT = px(ps.paddingTop);
+    const contentW = Math.max(
+      0,
+      width - bL - px(ps.borderRightWidth) - padL - px(ps.paddingRight)
+    );
+    const align = ["center", "right"].includes(ps.textAlign) ? ps.textAlign : "left";
+    const out = {
+      characters,
+      x: round2(pos.x + bL + padL),
+      y: round2(pos.y + bT + padT),
+      baseline: pseudoBaseline(ps, size),
+      size,
+      weight: Math.round(px(ps.fontWeight)) || 400,
+      lineHeight,
+      fill: hexWithAlpha(parseColor(ps.color)) ?? "#000000",
+      ...fontFields(ps, characters),
+    };
+    const ws = (ps.whiteSpace || "").toLowerCase();
+    const nowrap = ws === "pre" || ws === "nowrap";
+    if (align !== "left" && contentW > 0 && !nowrap) {
+      out.align = align;
+      out.width = round2(contentW);
+    }
+    return out;
+  }
+
+  /** Scene node for one pseudo-element, or null when it paints nothing. */
+  function pseudoNode(el, hostStyle, hostBox, pseudo) {
+    const ps = win.getComputedStyle(el, pseudo);
+    if (!ps || !ps.content || ps.content === "none" || ps.content === "normal") return null;
+    if (ps.display === "none" || ps.visibility === "hidden" || ps.visibility === "collapse") return null;
+    if (ps.contentVisibility === "hidden") return null;
+    const opacity = ps.opacity !== "" ? Number(ps.opacity) : 1;
+    if (!(opacity > 0)) return null;
+    const parsed = parsePseudoContent(ps.content, el);
+    // Inline pseudos that only draw text are folded into the host's own text
+    // run by ownText() so the words sit in reading order at the right glyphs.
+    if ((ps.display || "").startsWith("inline") && parsed.text && !parsed.url) return null;
+
+    const rect = pseudoRect(el, hostStyle, ps, hostBox);
+    let width = Math.round(rect.w * 100) / 100;
+    let height = Math.round(rect.h * 100) / 100;
+    const text = parsed.text;
+    if (!(width > 0 && height > 0)) {
+      if (!text) return null;
+      // Auto-sized generated text box: measure it with the font it uses.
+      const size = px(ps.fontSize) || 16;
+      const lh = ps.lineHeight && ps.lineHeight !== "normal" ? px(ps.lineHeight) || size * 1.2 : size * 1.2;
+      let tw = 0;
+      try {
+        if (!measureCtx) measureCtx = document.createElement("canvas").getContext("2d");
+        if (measureCtx) {
+          measureCtx.font = ps.fontStyle + " " + ps.fontWeight + " " + ps.fontSize + " " + ps.fontFamily;
+          tw = Math.max(...text.split("\n").map((line) => measureCtx.measureText(line).width));
+        }
+      } catch {}
+      if (!(tw > 0)) tw = text.length * size * 0.6;
+      width = round2(
+        tw + px(ps.paddingLeft) + px(ps.paddingRight) + px(ps.borderLeftWidth) + px(ps.borderRightWidth)
+      );
+      height = round2(
+        lh * text.split("\n").length + px(ps.paddingTop) + px(ps.paddingBottom) + px(ps.borderTopWidth) + px(ps.borderBottomWidth)
+      );
+    }
+    if (!(width > 0) || !(height > 0)) return null;
+
+    const bg = parseColor(ps.backgroundColor);
+    const radius = Math.round(
+      Math.min(px(ps.borderTopLeftRadius), width / 2, height / 2)
+    );
+    let layers = parseBackgroundLayers(ps, width, height);
+    if (parsed.url) layers = [{ kind: "url", url: parsed.url, mode: "FILL" }, ...layers];
+    layers = resolveLayers(layers);
+    const border = borderPlan(ps, width, height);
+    const shadows = parseShadows(ps.boxShadow);
+    const hasBox =
+      bg ||
+      radius > 0 ||
+      border ||
+      shadows.length > 0 ||
+      layers.length > 0 ||
+      (ps.backgroundImage && ps.backgroundImage !== "none");
+    if (!hasBox && !text) return null;
+    if (stats.elements + 1 >= MAX_NODES) {
+      stats.truncated = true;
+      return null;
+    }
+
+    const pos = at(rect.x, rect.y);
+    const children = [];
+    const barSpecs = [];
+    if (border && border.kind === "bars") barSpecs.push(...border.bars);
+    barSpecs.push(...outlineBars(ps, width, height));
+    for (const bar of barSpecs) {
+      children.push({
+        rect: {
+          name: `${pseudo}-${bar.name}`,
+          x: round2(pos.x + bar.x),
+          y: round2(pos.y + bar.y),
+          width: bar.width,
+          height: bar.height,
+          fill: bar.fill,
+        },
+      });
+    }
+    if (text) children.push({ text: pseudoTextNode(ps, text, pos, width, height) });
+    stats.elements++;
+    const base = {
+      name: labelFor(el) + pseudo,
+      width,
+      height,
+      x: pos.x,
+      y: pos.y,
+      fill: hexWithAlpha(bg),
+      radius,
+      ...borderFields(border),
+      ...(layers.length > 0 ? { layers } : {}),
+      ...(shadows.length > 0 ? { shadows } : {}),
+      ...(opacity < 1 ? { opacity } : {}),
+    };
+    if (children.length === 0) {
+      stats.rects++;
+      return { rect: base };
+    }
+    return { frame: { ...base, children } };
+  }
+
   const at = (pageX, pageY) => ({
     x: Math.round((pageX - originX) * 100) / 100,
     y: Math.round((pageY - originY) * 100) / 100,
@@ -2340,11 +3152,67 @@ function sceneFromElement(root, options = {}) {
       Math.min(px(style.borderTopLeftRadius), width / 2, height / 2)
     );
 
-    const text = ownText(el, win);
-    const border = borderInfo(style);
+    const border = borderPlan(style, width, height);
     const opacity = style.opacity !== "" ? Number(style.opacity) : 1;
     let layers = resolveLayers(parseBackgroundLayers(style, width, height));
     const shadows = parseShadows(style.boxShadow);
+
+    // Inline <svg>: a leaf bitmap (rasterised ahead of time by loadInlineSvgs
+    // with the page's computed styles baked in). Its DOM children are SVG
+    // shapes, never HTML boxes, so they must not be walked as elements.
+    if (isSvgRoot(el)) {
+      const img = bank && bank.byEl ? bank.byEl.get(el) : null;
+      if (!img) {
+        stats.skipped++;
+        return null;
+      }
+      usedHashes.add(img.hash);
+      stats.images++;
+      stats.elements++;
+      const svgLayers = [
+        { kind: "image", hash: img.hash, width: img.width, height: img.height, mode: "FILL" },
+        ...layers,
+      ];
+      const barSpecs = [];
+      if (border && border.kind === "bars") barSpecs.push(...border.bars);
+      barSpecs.push(...outlineBars(style, width, height));
+      const base = {
+        name: labelFor(el),
+        width,
+        height,
+        x: pos.x,
+        y: pos.y,
+        fill: hexWithAlpha(bg),
+        radius,
+        ...borderFields(border),
+        layers: svgLayers,
+        ...(shadows.length > 0 ? { shadows } : {}),
+        ...(opacity < 1 ? { opacity } : {}),
+      };
+      if (barSpecs.length === 0) {
+        stats.rects++;
+        return { rect: base };
+      }
+      return {
+        frame: {
+          ...base,
+          children: barSpecs.map((bar) => ({
+            rect: {
+              name: bar.name,
+              x: round2(pos.x + bar.x),
+              y: round2(pos.y + bar.y),
+              width: bar.width,
+              height: bar.height,
+              fill: bar.fill,
+            },
+          })),
+        },
+      };
+    }
+
+    const text = ownText(el, win);
+    const pseudoBefore = pseudoNode(el, style, box, "::before");
+    const pseudoAfter = pseudoNode(el, style, box, "::after");
 
     // <img>: the element's own bitmap is its paint. Figma needs the bytes; an
     // image that could not be loaded (CORS, 404, not decoded yet) is skipped
@@ -2392,7 +3260,9 @@ function sceneFromElement(root, options = {}) {
       text &&
       !hasBox &&
       TEXT_TAGS.has(el.tagName) &&
-      nonInlineChildren.length === 0
+      nonInlineChildren.length === 0 &&
+      !pseudoBefore &&
+      !pseudoAfter
     ) {
       stats.text++;
       stats.elements++;
@@ -2402,6 +3272,26 @@ function sceneFromElement(root, options = {}) {
     // Everything else with a box becomes a FRAME (so children can nest into it)
     // or a RECT when it has no children worth keeping.
     const children = [];
+
+    // Borders drawn as bars (mixed colours/styles, double) and outlines sit
+    // above the element's background and below its content.
+    const barSpecs = [];
+    if (border && border.kind === "bars") barSpecs.push(...border.bars);
+    barSpecs.push(...outlineBars(style, width, height));
+    for (const bar of barSpecs) {
+      children.push({
+        rect: {
+          name: bar.name,
+          x: round2(pos.x + bar.x),
+          y: round2(pos.y + bar.y),
+          width: bar.width,
+          height: bar.height,
+          fill: bar.fill,
+        },
+      });
+    }
+
+    if (pseudoBefore) children.push(pseudoBefore);
     for (const child of nonInlineChildren) {
       const converted = convert(child, depth + 1);
       if (converted) children.push(converted);
@@ -2415,6 +3305,7 @@ function sceneFromElement(root, options = {}) {
       children.push({ text: textNode(el, style, text, win) });
       stats.text++;
     }
+    if (pseudoAfter) children.push(pseudoAfter);
 
     if (children.length === 0 && !bg && !hasBox) {
       // An empty wrapper: nothing to draw.
@@ -2546,11 +3437,17 @@ function sceneFromElement(root, options = {}) {
       ...fontFields(style, characters),
     };
 
+    // `pre` and `nowrap` never wrap: no width is sent, so the engine only breaks
+    // the lines that are explicit "\n" characters.
+    const ws = (style.whiteSpace || "").toLowerCase();
+    const noWrap = ws === "pre" || ws === "nowrap";
     const lines = contentWidth > 0 ? lineBoxes(el) : null;
     if (lines && lines.count > 1) {
-      out.width = Math.round(contentWidth * 100) / 100;
       out.height = Math.round(lines.height * 100) / 100;
-      out.align = align;
+      if (!noWrap) {
+        out.width = Math.round(contentWidth * 100) / 100;
+        out.align = align;
+      }
       const contentLeft = box.left + px(style.paddingLeft) + win.scrollX;
       out.x = round2(contentLeft - originX);
       out.y = round2(lines.top + win.scrollY - originY);
@@ -2562,6 +3459,7 @@ function sceneFromElement(root, options = {}) {
       const padL = px(style.paddingLeft);
       const padR = px(style.paddingRight);
       if (
+        !noWrap &&
         contentWidth > 0 &&
         origin.width > 0 &&
         Math.abs(padL - padR) < 1 &&
@@ -2671,8 +3569,13 @@ function sceneFromElement(root, options = {}) {
    */
   async function captureScene(root, options = {}) {
     const urls = options.images ? [] : collectImageUrls(root);
+    const svgs = options.images ? [] : collectInlineSvgs(root);
     const [bank, fonts] = await Promise.all([
-      options.images || loadImages(urls),
+      (async () => {
+        const b = options.images || (await loadImages(urls));
+        if (svgs.length > 0) await loadInlineSvgs(svgs, b);
+        return b;
+      })(),
       options.fonts || loadPageFonts(root),
     ]);
     return sceneFromElement(root, { ...options, images: bank, fonts });
@@ -2681,7 +3584,9 @@ function sceneFromElement(root, options = {}) {
   NS.sceneFromElement = sceneFromElement;
   NS.captureScene = captureScene;
   NS.collectImageUrls = collectImageUrls;
+  NS.collectInlineSvgs = collectInlineSvgs;
   NS.loadImages = loadImages;
+  NS.loadInlineSvgs = loadInlineSvgs;
   NS.collectFontFaces = collectFontFaces;
   NS.loadPageFonts = loadPageFonts;
   NS.matchFaces = matchFaces;

@@ -5,6 +5,31 @@ which release) when it ships.
 
 ## Done
 
+- **Capture completeness - shipped in v0.4.0.** On the live GitHub page the
+  capture went from 202 to 1015 `nodeChanges` (1013 layers: 620 `FRAME`,
+  316 `TEXT`, 77 `ROUNDED_RECTANGLE`, 63 image fills, 11,679 text characters;
+  paste + copy-back 1013/1013 identical). `extension/dom-to-scene.js` now
+  rasterises inline `<svg>` icons at 4x (computed styles, `currentColor`,
+  `<use>` symbols, `url(#id)` gradients), upscales small external SVG images,
+  draws mixed-colour / `double` / `groove`..`outset` borders and CSS `outline`
+  as bar rect children, converts `::before`/`::after` pseudo-elements (inline
+  text folded into the host run, positioned/block boxes as child nodes,
+  `attr()`, `content: url()`), keeps `<br>` as a line break and `pre` /
+  `pre-wrap` / `pre-line` white space, measures text origins from the folded
+  text nodes, and raises the caps to 2000 elements / 48 levels and the image
+  budget to 120 images / 4 MB each / 16 MB (150 inline SVGs). Unit cases in
+  `tools/dom-convert-test.mjs`; popup copy updated to `2000 elemen atau 48
+  level` and screenshots rebuilt.
+- **Page fonts on GitHub - resolved in v0.4.0 (not a bug).** The live page
+  declares 0 usable `@font-face` rules (only "Noto Sans Backtick Fix" with
+  `local()` sources; all 24 stylesheets readable) and no font resource is
+  loaded; its computed `Mona Sans VF` is a locally installed font. A content
+  script cannot read system fonts, so the Inter fallback is expected and is
+  documented as a known limitation.
+- **Depth cap and file lists - resolved in v0.4.0.** `MAX_DEPTH` 24 -> 48 and
+  `MAX_NODES` 400 -> 2000; the GitHub README, file list, sidebar cards and
+  footer now fit (767 converted elements, depth 35, not truncated).
+
 - **Extension popup UI redesign - shipped in v0.3.3.** `extension/popup.html`,
   the new `extension/popup.css` and `extension/popup.js` now have a header with
   the app icon, name and manifest version; explicit idle, capturing (disabled
@@ -24,12 +49,17 @@ which release) when it ships.
   because Chrome keeps the old toolbar icon and scripts until the extension is
   reloaded (or the browser is restarted).
 
-## Smaller follow-ups noticed during the v0.3.2 real-site proof
+## Open follow-ups
 
-- **Page fonts on GitHub.** The live GitHub capture fell back to Inter for all
-  56 text layers (`Mona Sans VF` is not fetched). Worth checking whether the
-  page's `@font-face` rules are skipped for a documented reason (CORS / font
-  source) or whether the capture can pick them up.
-- **Depth cap and file lists.** The GitHub file list / README sit at depth > 24
-  and are not captured; the 24-level / 400-element caps are documented, but a
-  future option to raise them for large pages could help.
+- **True vector nodes for inline SVG icons.** Icons currently ship as 4x PNG
+  image fills (sharp, but not editable paths). Emitting `VECTOR` / `LINE` /
+  `ELLIPSE` nodes from the SVG shapes would make them editable in Figma.
+- **Pseudo-element counters and `content: url()` SVG sprites.** `counter()` /
+  `counters()` are not evaluated, and external `<use href="file.svg#id">`
+  sprites are not fetched. `outline-style: auto` focus rings are skipped.
+- **Border bar corner radius.** `double` / mixed-colour / outline bars are
+  square; rounded corners on bar borders would need either an engine
+  arc/border primitive or per-corner bars.
+- **Figma Web re-check of the v0.4.0 payload.** The v0.4.0 live capture was
+  pasted and copied back in Figma Desktop only; the browser paste path was
+  last spot-checked in v0.3.1.

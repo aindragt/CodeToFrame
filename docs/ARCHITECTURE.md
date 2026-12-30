@@ -20,11 +20,26 @@ button, or the page context menu), using the `activeTab` permission.
 
 - **Layers.** Boxes become `frame` / `rect` elements with fills, corner radius,
   borders, shadows and opacity from computed styles. Inline text stays inside its
-  paragraph as one text block.
+  paragraph as one text block. A border whose visible sides share one colour and
+  a strokeable style (`solid`, `dashed`, `dotted`) is an engine stroke; mixed
+  colours/styles, `double`, `groove`/`ridge`/`inset`/`outset` and CSS `outline`
+  become synthetic bar-rect children of the element (top/bottom full width,
+  left/right between them; `double` is two bars of `w/3` with a `w/3` gap).
+  `::before` / `::after` pseudo-elements are read from `getComputedStyle(el,
+  pseudo)`: inline generated text is folded into the host's text run in reading
+  order, positioned or block pseudos become child nodes (background, radius,
+  border, shadow, text, `content: url()` image) placed against the nearest
+  positioned ancestor (the host included) or the host's content box.
 - **Text.** Each text node carries its string, font stack, weight, style, size,
   line height, measured ascent/baseline, alignment and the browser's line breaks.
-  Single-line labels in snug boxes with equal side padding (badges, pills) are
-  centred inside the content box.
+  `<br>` becomes `\n` (capped at two in a row), `white-space: pre` / `pre-wrap`
+  / `break-spaces` keep source whitespace and newlines, `pre-line` keeps
+  newlines only; `pre` and `nowrap` send no wrapping width. Inline children are
+  folded only when everything inside them is inline text (a wrapper holding an
+  icon, image or block child becomes a frame, so nothing is dropped), and text
+  origins are measured from the folded text nodes themselves. Single-line labels
+  in snug boxes with equal side padding (badges, pills) are centred inside the
+  content box.
 - **Page fonts.** `@font-face` rules are collected from same-origin `<style>` and
   `<link>` CSSOM, following `@import` and nested `@media` / `@supports`, and from
   the CSS text of CORS-enabled cross-origin stylesheets. A text node's candidates
@@ -34,13 +49,22 @@ button, or the page context menu), using the `activeTab` permission.
   EOT and SVG sources are skipped. Fonts are fetched with `credentials: "omit"`,
   keyed by the SHA-1 of their bytes, and only the fonts referenced by a text node
   are copied into the scene's top-level `fonts` bank.
-- **Images.** Visible `<img>` sources and CSS `background-image: url(...)` layers
-  are fetched, hashed with SHA-1 and stored in the top-level `images` map. SVG is
-  rasterised to PNG at its intrinsic size.
-- **Limits.** Scenes are capped at 400 elements and 24 levels deep
-  (`stats.truncated`), 40 font files (2.5 MB each, 8 MB total), and 60 images
-  (2.5 MB each, 8 MB total). At most 2 faces per family and 4 candidates per text
-  node are considered.
+- **Images.** Visible `<img>` sources, CSS `background-image: url(...)` layers
+  and `content: url(...)` pseudos are fetched, hashed with SHA-1 and stored in
+  the top-level `images` map. External SVG is rasterised to PNG, upscaled by
+  `min(4, max(1, 128 / longestSide))` for small icons.
+- **Inline SVG.** Every visible outermost inline `<svg>` is cloned with its
+  computed presentation properties baked in as attributes, `<use href="#id">`
+  targets and `url(#id)` references (gradients, clips, masks, filters, patterns)
+  copied into a generated `<defs>`, serialised and drawn through a blob URL into
+  a canvas at 4x its CSS box (max 1024 px), then hashed into the same image
+  bank. Identical markup at the same CSS size is rasterised once; only used
+  hashes are copied into the scene. The DOM children of an `<svg>` are never
+  walked as boxes.
+- **Limits.** Scenes are capped at 2000 elements and 48 levels deep
+  (`stats.truncated`), 40 font files (2.5 MB each, 8 MB total), 120 images
+  (4 MB each, 16 MB total) and 150 inline SVGs. At most 2 faces per family and
+  4 candidates per text node are considered.
 
 The page's own URL and cookies never travel with the payload; cross-origin
 resources that refuse CORS are skipped and counted in the capture stats.

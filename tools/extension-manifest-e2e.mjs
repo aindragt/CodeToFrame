@@ -713,8 +713,9 @@ function assertPayloadFeatures(label, msg, borderComputed) {
     throw new Error(label + ": Img Inline (data URL) wrong: " + JSON.stringify(imgInline && { mode: imgInline.imageScaleMode, bytes: blobBytes(imgInline.image.dataBlob).length }));
   }
   const imgSvg = imageNode("Img SVG");
-  if (!imgSvg || imgSvg.imageScaleMode !== "STRETCH" || imgSvg.originalImageWidth !== 24 || imgSvg.originalImageHeight !== 24) {
-    throw new Error(label + ": Img SVG should be rasterised to 24x24: " + JSON.stringify(imgSvg && { mode: imgSvg.imageScaleMode, w: imgSvg.originalImageWidth, h: imgSvg.originalImageHeight }));
+  // A 24 px SVG image is rasterised at 4x (upscale = min(4, max(1, 128 / 24))).
+  if (!imgSvg || imgSvg.imageScaleMode !== "STRETCH" || imgSvg.originalImageWidth !== 96 || imgSvg.originalImageHeight !== 96) {
+    throw new Error(label + ": Img SVG should be rasterised to 96x96 (4x): " + JSON.stringify(imgSvg && { mode: imgSvg.imageScaleMode, w: imgSvg.originalImageWidth, h: imgSvg.originalImageHeight }));
   }
   const svgBytes = blobBytes(imgSvg.image.dataBlob);
   if (!(svgBytes[0] === 0x89 && svgBytes[1] === 0x50 && svgBytes[2] === 0x4e && svgBytes[3] === 0x47)) {

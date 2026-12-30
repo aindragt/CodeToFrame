@@ -59,6 +59,13 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
   @font-face { font-family: "PageStatic"; src: url("/fonts/sans-700.ttf") format("truetype"); font-weight: 700; }
   @font-face { font-family: "PageItalic"; src: url("/fonts/sans-400.ttf") format("truetype"); font-style: italic; font-weight: 400; }
   .fontrow { margin: 0; font-size: 20px; }
+  .pseudohost { position: relative; width: 180px; height: 40px; padding: 10px; background: #eeeeee; }
+  .pseudohost::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: #ff0000; }
+  .quotep::before { content: ">> "; }
+  .badgep { position: relative; width: 120px; height: 28px; background: #fafafa; }
+  .badgep::after { content: attr(data-label); position: absolute; top: 4px; left: 6px; padding: 2px 5px; background: #112233; color: #ffffff; font-size: 12px; line-height: 16px; }
+  .icon { width: 24px; height: 24px; display: inline-block; color: #336699; }
+  .sprite { display: none; }
 </style><link rel="stylesheet" href="http://127.0.0.1:${CROSS_PORT}/cross.css"></head><body>
   <div id="root">
     <p id="p1" class="prose">Click <a href="#">here</a> to go and <b>read</b> more.</p>
@@ -148,6 +155,22 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
   <p id="fcross" class="fontrow" style="font-family: 'CrossFont', sans-serif; font-weight: 400;">AVToea.</p>
   <p id="fcross700" class="fontrow" style="font-family: 'CrossFont', sans-serif; font-weight: 700;">AVToea.</p>
   <p id="fmissing" class="fontrow" style="font-family: 'NoSuchFont', sans-serif;">AVToea.</p>
+  <div id="mixedcolors" style="box-sizing: border-box; width: 100px; height: 30px; background: #ffffff; border-top: 3px solid #ff0000; border-right: 1px solid #00ff00; border-bottom: 0; border-left: 2px solid #0000ff;"></div>
+  <div id="outlinebox" style="width: 80px; height: 30px; background: #eeeeee; outline: 2px solid #ff00ff; outline-offset: 3px;"></div>
+  <div id="pseudowrap"><div id="pseudohost" class="pseudohost"></div></div>
+  <div id="badgewrap"><div id="badgep" class="badgep" data-label="Beta"></div></div>
+  <p id="quotep" class="quotep" style="margin: 0;">Hello</p>
+  <p id="brtext" style="width: 260px; margin: 0;">First line<br>Second line<br><br>After gap</p>
+  <div id="prewrap" style="width: 300px;"><pre id="pretext" style="margin: 0; font: 13px/1.4 monospace;">  two spaces
+second line
+</pre></div>
+  <svg class="sprite" xmlns="http://www.w3.org/2000/svg"><symbol id="sym-square" viewBox="0 0 16 16"><rect width="16" height="16"/></symbol></svg>
+  <div id="svgwrap" style="width: 200px; height: 40px; background: #ffffff;">
+    <svg id="icon1" class="icon" viewBox="0 0 24 24" fill="currentColor"><path d="M2 2h20v20H2z"/></svg>
+    <svg id="icon2" width="16" height="16" viewBox="0 0 16 16" fill="#cc0000"><use href="#sym-square"/></svg>
+    <svg id="icon3" width="16" height="16" viewBox="0 0 16 16"><defs><linearGradient id="g1"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs><rect width="16" height="16" fill="url(#g1)"/></svg>
+  </div>
+  <div id="svgraster"><img id="imgsvg" src="/icon.svg" style="width: 24px; height: 24px;"></div>
 </body></html>`;
 
 // 1x1 white PNG used by the image fixtures.
@@ -156,6 +179,10 @@ const PIXEL_PNG = Buffer.from(
   "base64"
 );
 
+// 16x16 SVG (green square) for the external-SVG crispness test.
+const ICON_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><rect width="16" height="16" fill="#00aa00"/></svg>';
+
 const fontRoute = (name) =>
   name && FONT_FILES[name] ? fs.readFileSync(path.join(FONT_DIR, FONT_FILES[name])) : null;
 
@@ -163,6 +190,11 @@ const server = http.createServer((req, res) => {
   if (req.url === "/pixel.png") {
     res.writeHead(200, { "content-type": "image/png" });
     res.end(PIXEL_PNG);
+    return;
+  }
+  if (req.url === "/icon.svg") {
+    res.writeHead(200, { "content-type": "image/svg+xml; charset=utf-8" });
+    res.end(ICON_SVG);
     return;
   }
   const font = req.url.startsWith("/fonts/") ? fontRoute(req.url.slice("/fonts/".length)) : null;
@@ -281,7 +313,53 @@ try {
       const r = await win.CodeToFrame.captureScene(document.querySelector(sel), {});
       return { scene: r.scene, stats: r.stats };
     };
+    const svgwrap = await cap("#svgwrap");
+    const samplePng = async (scene, name) => {
+      const el = (scene.elements[0].frame.children || []).map((c) => c.rect).find((r) => r && r.name === name);
+      if (!el || !el.layers || !el.layers[0]) return null;
+      const img = new Image();
+      await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = "data:image/png;base64," + scene.images[el.layers[0].hash]; });
+      const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
+      const ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0);
+      const d = ctx.getImageData(Math.floor(img.width / 2), Math.floor(img.height / 2), 1, 1).data;
+      return { w: img.width, h: img.height, rgba: [d[0], d[1], d[2], d[3]] };
+    };
+    const truncBox = document.createElement("div");
+    truncBox.style.cssText = "position:absolute;left:0;top:0;width:400px;height:400px;";
+    for (let i = 0; i < 2150; i++) {
+      const d = document.createElement("span");
+      d.style.cssText = "display:inline-block;width:4px;height:4px;background:#123456;";
+      truncBox.appendChild(d);
+    }
+    document.body.appendChild(truncBox);
+    const trunc = await win.CodeToFrame.captureScene(truncBox, {});
+    truncBox.remove();
+    const deepBox = document.createElement("div");
+    deepBox.style.cssText = "width:50px;height:50px;";
+    let deepCur = deepBox;
+    for (let i = 0; i < 40; i++) {
+      const d = document.createElement("div");
+      d.style.cssText = "width:100%;height:100%;";
+      deepCur.appendChild(d);
+      deepCur = d;
+    }
+    const deepLeaf = document.createElement("div");
+    deepLeaf.style.cssText = "width:10px;height:10px;background:#abcdef;";
+    deepCur.appendChild(deepLeaf);
+    document.body.appendChild(deepBox);
+    const deep = await win.CodeToFrame.captureScene(deepBox, {});
+    deepBox.remove();
     return {
+      svgwrap,
+      svgPixels: { icon1: await samplePng(svgwrap.scene, "svg#icon1"), icon2: await samplePng(svgwrap.scene, "svg#icon2"), icon3: await samplePng(svgwrap.scene, "svg#icon3") },
+      svgraster: await cap("#svgraster"),
+      pseudowrap: grab("#pseudowrap"),
+      badgewrap: grab("#badgewrap"),
+      quotep: grab("#quotep"),
+      brtext: grab("#brtext"),
+      prewrap: grab("#prewrap"),
+      trunc: { elements: trunc.stats.elements, truncated: trunc.stats.truncated },
+      deep: { json: JSON.stringify(deep.scene), truncated: deep.stats.truncated, elements: deep.stats.elements },
       fvar400: await cap("#fvar400"),
       fvar700: await cap("#fvar700"),
       fstatic: await cap("#fstatic"),
@@ -402,10 +480,101 @@ try {
   const dotted = byName("div#dotted");
   assert(dotted && dotted.stroke === "#123456" && dotted.strokeWidth === 3 && dotted.borderStyle === "dotted",
     `dotted border wrong: ${JSON.stringify(dotted && { stroke: dotted.stroke, sw: dotted.strokeWidth, bs: dotted.borderStyle })}`);
+  // Mixed colours/styles, `double` and outlines cannot be one Figma stroke
+  // (single paint per box), so they become bar rect children of a frame.
+  // byName already unwraps the frame/rect wrapper, so bars are direct children.
+  const rectKids = (node) => ((node && node.children) || []).map((c) => c.rect).filter(Boolean);
+  const barsOf = (node) => rectKids(node).filter((r) => /^(border|outline)-/.test(r.name));
   const doubleb = byName("div#doubleborder");
-  assert(doubleb && !doubleb.stroke && !doubleb.borderStyle, `double border must be skipped, got ${JSON.stringify(doubleb)}`);
+  const dblBars = barsOf(doubleb);
+  const dblTop = dblBars.filter((b) => b.name === "border-top");
+  assert(doubleb && !doubleb.stroke && dblBars.length === 8 && dblTop.length === 2,
+    `double border should be a frame with 8 bars, got ${JSON.stringify(dblBars)}`);
+  assert(Math.abs(dblTop[0].height - 4 / 3) < 0.02 && dblTop[0].y === 0 && Math.abs(dblTop[1].y - 8 / 3) < 0.02 && dblTop[0].fill === "#000000",
+    `double border bar geometry wrong: ${JSON.stringify(dblTop)}`);
   const mixedstyle = byName("div#mixedstyle");
-  assert(mixedstyle && !mixedstyle.stroke && !mixedstyle.borderStyle, `mixed border styles must be skipped, got ${JSON.stringify(mixedstyle)}`);
+  const msBars = barsOf(mixedstyle);
+  assert(mixedstyle && !mixedstyle.stroke && msBars.length === 4 &&
+    msBars.some((b) => b.name === "border-top") && msBars.some((b) => b.name === "border-left") && msBars[0].fill === "#000000",
+    `mixed border styles should be 4 bars, got ${JSON.stringify(msBars)}`);
+
+  const mc = byName("div#mixedcolors");
+  const mcBars = barsOf(mc);
+  const mcTop = mcBars.find((b) => b.name === "border-top");
+  const mcLeft = mcBars.find((b) => b.name === "border-left");
+  const mcRight = mcBars.find((b) => b.name === "border-right");
+  assert(mc && !mc.stroke && mcBars.length === 3, `mixed-colour border should be a frame of bars: ${JSON.stringify(mc)}`);
+  assert(mcTop && mcTop.x === 0 && mcTop.y === 0 && mcTop.width === 100 && mcTop.height === 3 && mcTop.fill === "#ff0000",
+    `mixed top bar wrong: ${JSON.stringify(mcTop)}`);
+  assert(mcLeft && mcLeft.x === 0 && mcLeft.y === 3 && mcLeft.width === 2 && mcLeft.height === 27 && mcLeft.fill === "#0000ff",
+    `mixed left bar wrong: ${JSON.stringify(mcLeft)}`);
+  assert(mcRight && mcRight.x === 99 && mcRight.y === 3 && mcRight.width === 1 && mcRight.height === 27 && mcRight.fill === "#00ff00",
+    `mixed right bar wrong: ${JSON.stringify(mcRight)}`);
+  assert(!mcBars.some((b) => b.name === "border-bottom"), "zero-width bottom side must not draw a bar");
+
+  const obBars = barsOf(byName("div#outlinebox"));
+  const obTop = obBars.find((b) => b.name === "outline-top");
+  const obLeft = obBars.find((b) => b.name === "outline-left");
+  assert(obBars.length === 4 && obTop && obTop.x === -5 && obTop.y === -5 && obTop.width === 90 && obTop.height === 2 && obTop.fill === "#ff00ff" &&
+    obLeft && obLeft.x === -5 && obLeft.y === -3 && obLeft.width === 2 && obLeft.height === 36,
+    `outline bars wrong: ${JSON.stringify(obBars)}`);
+
+  // Pseudo-elements: positioned boxes become children of the host, inline
+  // generated text is folded into the host's own text run in reading order.
+  const phHost = (results.pseudowrap.elements[0].frame.children || []).map((c) => c.frame).find((f) => f && f.name === "div#pseudohost");
+  const phAfter = phHost && (phHost.children || []).map((c) => c.frame || c.rect).find((n) => n && n.name === "div#pseudohost::after");
+  assert(phAfter && phAfter.fill === "#ff0000" && phAfter.width === 200 && phAfter.height === 2 && phAfter.x === 0 && phAfter.y === 58,
+    `positioned ::after underline wrong: ${JSON.stringify(phAfter)}`);
+  const qp = JSON.stringify(results.quotep);
+  assert(qp.includes(">> Hello"), `inline ::before text not folded in reading order: ${qp.slice(0, 400)}`);
+
+  const bpHost = (results.badgewrap.elements[0].frame.children || []).map((c) => c.frame).find((f) => f && f.name === "div#badgep");
+  const bpAfter = bpHost && (bpHost.children || []).map((c) => c.frame).find((f) => f && f.name === "div#badgep::after");
+  const bpText = bpAfter && (bpAfter.children || []).map((c) => c.text).find(Boolean);
+  assert(bpAfter && bpAfter.fill === "#112233" && bpAfter.x === 6 && bpAfter.y === 4 && bpAfter.height === 20 &&
+    bpText && bpText.characters === "Beta" && bpText.fill === "#ffffff" && bpText.x === 11 && bpText.y === 6 && bpText.size === 12,
+    `attr() ::after badge wrong: ${JSON.stringify(bpAfter)}`);
+
+  // <br> is a real line break; white-space: pre keeps indentation/newlines and
+  // never asks the engine to wrap long lines by width.
+  const brText = JSON.stringify(results.brtext);
+  assert(brText.includes('"characters":"First line\\nSecond line\\n\\nAfter gap"'), `<br> line breaks wrong: ${brText.slice(0, 400)}`);
+  const preText = (results.prewrap.elements[0].frame.children || []).map((c) => c.text).find(Boolean);
+  assert(preText && preText.characters === "  two spaces\nsecond line" && preText.width === undefined && preText.height > 13 * 1.3,
+    `pre text wrong: ${JSON.stringify(preText)}`);
+
+  // Inline <svg>: computed paint is baked (currentColor), <use> symbols from a
+  // hidden sprite and internal url(#gradient) references resolve, and the
+  // raster is a PNG in scene.images at 4x the CSS box.
+  const swKids = (results.svgwrap.scene.elements[0].frame.children || []).map((c) => c.rect).filter(Boolean);
+  const icon1 = swKids.find((r) => r.name === "svg#icon1");
+  const icon2 = swKids.find((r) => r.name === "svg#icon2");
+  const icon3 = swKids.find((r) => r.name === "svg#icon3");
+  assert(icon1 && icon1.layers && icon1.layers[0].kind === "image" && icon1.layers[0].width === 96 && icon1.layers[0].height === 96,
+    `inline svg icon1 layer wrong: ${JSON.stringify(icon1)}`);
+  assert(icon2 && icon2.layers && icon2.layers[0].kind === "image" && icon2.layers[0].width === 64 && icon2.layers[0].height === 64,
+    `inline svg icon2 layer wrong: ${JSON.stringify(icon2)}`);
+  assert(icon3 && icon3.layers && icon3.layers[0].kind === "image", `inline svg gradient icon missing: ${JSON.stringify(icon3)}`);
+  const iconHashes = [icon1, icon2, icon3].map((i) => i.layers[0].hash);
+  assert(new Set(iconHashes).size === 3 && iconHashes.every((h) => results.svgwrap.scene.images && results.svgwrap.scene.images[h]),
+    `inline svg PNG bytes missing: ${JSON.stringify(iconHashes)}`);
+  assert(results.svgwrap.stats.images === 3 && results.svgwrap.stats.elements === 3 && !JSON.stringify(results.svgwrap.scene).includes("<path"),
+    `inline svg stats/children wrong: ${JSON.stringify(results.svgwrap.stats)}`);
+  const px1 = results.svgPixels.icon1, px2 = results.svgPixels.icon2, px3 = results.svgPixels.icon3;
+  assert(px1 && px1.w === 96 && px1.rgba.join(",") === "51,102,153,255", `currentColor fill not baked into icon1: ${JSON.stringify(px1)}`);
+  assert(px2 && px2.w === 64 && px2.rgba.join(",") === "204,0,0,255", `<use> symbol from hidden sprite not resolved: ${JSON.stringify(px2)}`);
+  assert(px3 && px3.rgba[3] === 255 && px3.rgba[0] > 40 && px3.rgba[2] > 40, `internal url(#gradient) fill broken: ${JSON.stringify(px3)}`);
+
+  // External <img src="...svg"> icons are rasterised at 4x (small) too.
+  const imgSvg = (results.svgraster.scene.elements[0].frame.children || []).map((c) => c.rect).find((r) => r && r.name === "img#imgsvg");
+  assert(imgSvg && imgSvg.layers && imgSvg.layers[0].width === 64 && imgSvg.layers[0].height === 64 && imgSvg.layers[0].mode === "STRETCH",
+    `external svg <img> raster wrong: ${JSON.stringify(imgSvg)}`);
+
+  // Limits: more than 2000 elements truncates (and says so), 40 levels deep
+  // still converts without truncation.
+  assert(results.trunc.truncated === true && results.trunc.elements === 2000, `truncation at 2000 failed: ${JSON.stringify(results.trunc)}`);
+  assert(results.deep.truncated === false && results.deep.json.includes("#abcdef") && results.deep.elements >= 41,
+    `depth 40 must convert without truncation: ${JSON.stringify({ t: results.deep.truncated, e: results.deep.elements })}`);
 
   const wrapChildren = results.wrap.elements[0].frame.children;
   assert(wrapChildren.length === 1, "plain wrapper should have one child");
@@ -758,7 +927,7 @@ try {
   assert(results.fontFaces.some((f) => f.family === "CrossFont" && f.urls[0].endsWith("/fonts/cross-400.woff2")),
     `cross-origin relative url must resolve against the stylesheet: ${JSON.stringify(results.fontFaces)}`);
 
-  console.log("PASS dom-convert-test: inline text kept once, nested list kept, badge centered, baseline measured, shadows + linear gradients + background layers + images parsed, page @font-face matched (variable, static weights, italic, fallback, cross-origin)");
+  console.log("PASS dom-convert-test: inline text kept once, nested list kept, badge centered, baseline measured, shadows + linear gradients + background layers + images parsed, page @font-face matched (variable, static weights, italic, fallback, cross-origin), inline SVG rasterised (currentColor, <use> sprite, gradients), pseudo-elements, border bars/double/outline, <br> and pre text, 2000-node / 48-level limits");
   code = 0;
 } catch (e) {
   console.error("FAIL:", e.message);
