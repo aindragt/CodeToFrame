@@ -137,13 +137,13 @@ Desktop file (`Untitled`). The team file `PBL` was not touched.
 
 Same live URL, captured by the unpacked extension with the v0.4.0 converter
 (engine and scene JSON unchanged). Two runs are recorded here: the first on
-2026-12-30 14:37 UTC (the run the release notes quote), and a second one a few
-hours later at 18:00 after the v0.4.0 commit landed on `main` and the page had
-grown (the release itself, new commit rows, 37 commits). The first run is the
-before/after baseline; the second is the one whose screenshot and copy-back are
-in the README.
+2026-12-30 14:10 local time (the run the release notes quote), and a second one
+three hours later at 17:02 after the v0.4.0 commit landed on `main` and the page
+had grown (the release itself, new commit rows, 37 commits). The first run is
+the before/after baseline; the second is the one whose screenshot and copy-back
+are in the README.
 
-| | v0.3.3 converter | v0.4.0 (first run, 14:37) | v0.4.0 (re-run, 18:00) |
+| | v0.3.3 converter | v0.4.0 (first run, 14:10) | v0.4.0 (re-run, 17:02) |
 |---|---|---|---|
 | Visible elements / inline `<svg>` / pseudo-elements / `<img>` | - | 1038 / 67 / 12 / 12 | 1097 / 67 / 12 / 12 |
 | `nodeChanges` in the payload | 202 | 1015 | 1112 |
@@ -172,7 +172,7 @@ and the same 42 unique PNG hashes.
   uses `border-collapse: collapse` with `td` borders and a second table uses
   `separate` with cell backgrounds, and GitHub's underline and breadcrumb marks
   are `::after` boxes with `content: ""`.
-- **In-page `captureScene()` run (re-run, 18:00).** 819 converted elements
+- **In-page `captureScene()` run (re-run, 17:02).** 819 converted elements
   (364 text, 79 rects, 11 skipped, 60 images, 5 images skipped, 0 fonts, not
   truncated), 67 inline SVGs collected and rasterised to 47 unique PNGs
   (698,996 bytes), 19 image URLs (14 loaded; GitHub avatars refuse CORS and are
