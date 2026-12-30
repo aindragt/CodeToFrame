@@ -51,9 +51,12 @@ which release) when it ships.
 
 ## Open follow-ups
 
-- **True vector nodes for inline SVG icons.** Icons currently ship as 4x PNG
-  image fills (sharp, but not editable paths). Emitting `VECTOR` / `LINE` /
-  `ELLIPSE` nodes from the SVG shapes would make them editable in Figma.
+- **True vector nodes for inline SVG icons (v0.5.0 theme, research done).**
+  Icons currently ship as 4x PNG image fills (sharp, but not editable paths).
+  Emitting `VECTOR` nodes from the SVG shapes would make them editable in
+  Figma. Research notes (schema fields, the decoded `vectorNetworkBlob` wire
+  format, the sample `VECTOR` node and a proposed plan) are in
+  [VECTOR-NODES.md](VECTOR-NODES.md); not implemented yet.
 - **Pseudo-element counters and `content: url()` SVG sprites.** `counter()` /
   `counters()` are not evaluated, and external `<use href="file.svg#id">`
   sprites are not fetched. `outline-style: auto` focus rings are skipped.
