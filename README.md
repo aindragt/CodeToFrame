@@ -25,12 +25,15 @@ locally in your browser.
 ![github.com/aindragt/CodeToFrame in Chrome on the left, the same capture pasted into Figma Desktop as layers on the right, and the Figma copy-back rendered as layers below](docs/assets/github-vs-figma.png)
 
 A real page, not a fixture: the live GitHub repository page captured by the
-unpacked extension (v0.3.2) and pasted into a new Figma Desktop file. All 200
-layers came back from Figma's copy-back identical - 136 `FRAME`, 56 `TEXT`, 8
-`ROUNDED_RECTANGLE`. On the same live page v0.4.0 captures 1013 layers
-(620 `FRAME`, 316 `TEXT`, 77 `ROUNDED_RECTANGLE`, 63 image fills for icons and
-screenshots, 11,679 characters of text) and Figma's copy-back returns all 1013
-identical. The details and the limits seen on that page are in
+unpacked extension (v0.4.0) and pasted into a new Figma Desktop file. The
+capture came out as **1110 layers** - 667 `FRAME`, 364 `TEXT`, 79
+`ROUNDED_RECTANGLE`, 63 image fills for the Octicons, logos, avatar, badges and
+README screenshots, 88 strokes, 13 shadows and 14,053 characters of text - and
+Figma's copy-back returned all 1110 identical (same names, sizes, text, fills
+and 42 image hashes). The README, the file table, the sidebar cards and the
+footer are all there; the old v0.3.3 capture of the same page had 200 layers, no
+icons, no borders and 12.5 % of the visible words. The details and the limits
+seen on that page are in
 [docs/VERIFICATION.md](docs/VERIFICATION.md#real-site-githubcomaindragtcodetoframe).
 
 ## Why CodeToFrame
