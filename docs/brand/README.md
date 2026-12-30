@@ -54,9 +54,34 @@ No live text, rasters, gradients, filters, masks or strokes.
 the printer convert with their profile or match a spot colour (Pantone 3415 C
 or 554 C are the nearest neighbours to the brand green — confirm on a proof).
 
-Roles: green carries the name and the frame; amber is reserved for the cursor
-and the **F**. Keep amber to a small share (roughly ≤ 10 %) and do not add
-other hues.
+Roles: green carries the name and the frame; amber is reserved for the cursor,
+the **F** and the popup's truncation-warning accent. Keep amber to a small
+share (roughly ≤ 10 %) and do not add other hues.
+
+## Popup UI tokens
+
+`extension/popup.css` uses the palette above plus neutral greys: flat fills,
+8 px radius on the button, panels and pills (6 px on `<kbd>` keycaps, the
+warning block and the inner stats card), no gradients, glows or emoji. The
+header shows the app icon (`icon48.png` at 1x, `icon128.png` at 2x), the name
+and the version read from `manifest.json`; the type is the `system-ui` stack.
+Amber is only a graphic accent here - the `!` badge tile and the 3 px left bar
+of the truncated notice - never text on a light background.
+
+| Role | Light | Dark | Pair measured | Light | Dark |
+| --- | --- | --- | --- | --- | --- |
+| Body ink | `#16181d` | `#e6edf3` | on page background | 17.76 : 1 | 16.02 : 1 |
+| Muted text | `#5b6577` | `#9aa8ba` | on page background | 5.88 : 1 | 7.83 : 1 |
+| Muted on surface | `#5b6577` on `#f6f7f9` | `#9aa8ba` on `#151c25` | panels, version pill | 5.48 : 1 | 7.09 : 1 |
+| Step numbers | `#5b6577` on `#eceff3` | `#9aa8ba` on `#1e2836` | number chip | 5.10 : 1 | 6.15 : 1 |
+| Primary button | `#ffffff` on `#1e6f50` | same | button (hover `#17573f` / `#23815d`) | 6.10 : 1 (8.50) | 6.10 : 1 (4.81) |
+| Link | `#1e6f50` | `#5fc79a` | on page background | 6.10 : 1 | 9.12 : 1 |
+| Success title | `#17573f` on `#edf6f1` | `#74d6a9` on `#10231b` | success panel | 7.71 : 1 | 9.34 : 1 |
+| Success ink / muted | `#16181d` / `#5b6577` on `#edf6f1` | `#e6edf3` / `#9aa8ba` on `#10231b` | stats card, next step | 16.11 / 5.33 : 1 | 13.90 / 6.79 : 1 |
+| Warning text | `#16181d` on `#fdf3e2` | `#e6edf3` on `#2a1f0f` | truncated block | 16.15 : 1 | 13.66 : 1 |
+| Warning badge | `#16181d` on `#f0a63a` | same | `!` icon tile | 8.64 : 1 | 8.64 : 1 |
+| Error title / body | `#8f1d16` / `#b3261e` on `#fdf1ef` | `#ffb4ab` / `#ff9c91` on `#2a1514` | error panel | 8.07 / 5.92 : 1 | 10.17 / 8.57 : 1 |
+| Keycaps | `#16181d` on `#ffffff` | `#e6edf3` on `#101720` | `<kbd>` | 17.76 : 1 | 15.25 : 1 |
 
 ## Using the logo
 
@@ -100,6 +125,11 @@ other hues.
   1/35 of the lockup height.
 - Contrast: every colour used for lettering is ≥ 3 : 1 on its intended
   background (see the table); the tagline is ≥ 4.9 : 1 on both light and dark.
+  In the popup every visible text node in every state (idle, capturing,
+  success, truncated, error) was measured in Chrome 159 at 360 px and 320 px in
+  both themes: 0 nodes below 4.5 : 1, lowest 5.10 : 1 (light) and 4.81 : 1
+  (dark, hovered primary button). See the Popup UI tokens table and
+  `docs/VERIFICATION.md`.
 - Tested sizes: symbol at 16 / 32 / 48 / 64 px (small cut below 64 px, mosaic
   from 64 px up); app icons rendered at 16, 32, 48, 128, 256 and 512 px. The
   app icon is the same geometry at every size: the 16 unit cut

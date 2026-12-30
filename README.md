@@ -93,6 +93,10 @@ Design notes and the reverse-engineered details are in
 3. Click **Load unpacked** and select the unzipped folder (the one that contains
    `manifest.json`).
 
+To update later, replace the files in that folder and press **Reload** on the
+CodeToFrame card in `chrome://extensions`. Chrome keeps the old toolbar icon and
+scripts until the extension is reloaded (or the browser is restarted).
+
 ### Option B — Build from source
 
 Requirements: [Rust](https://rustup.rs) with the `wasm32-unknown-unknown` target
@@ -106,7 +110,9 @@ npm run build
 
 Then open `chrome://extensions`, enable **Developer mode**, click **Load
 unpacked** and select the `extension/` folder. (`extension/codeframe_core.wasm`
-is a build artifact and is not committed.)
+is a build artifact and is not committed.) After pulling an update, press
+**Reload** on the CodeToFrame card so the new popup, scripts and toolbar icon
+are picked up.
 
 ### Requirements
 
@@ -131,7 +137,14 @@ is a build artifact and is not committed.)
 4. Switch to Figma Desktop or `figma.com` in a browser tab, click the canvas and
    press `Ctrl+V`.
 
-![The CodeToFrame popup after a capture, showing the element count and the next step](docs/assets/popup.png)
+<p align="center">
+  <img src="docs/assets/popup.png" alt="The CodeToFrame popup after a capture, light theme: 19 elemen, 11 teks, 2 kotak, and the next step, tekan Ctrl+V" width="340">
+  &nbsp;
+  <img src="docs/assets/popup-dark.png" alt="The same CodeToFrame popup after a capture in the dark theme" width="340">
+</p>
+
+*The popup after a capture, in light and dark. Idle, success and error states in
+both themes: [docs/assets/popup-states.png](docs/assets/popup-states.png).*
 
 **Good to know**
 
@@ -141,8 +154,8 @@ is a build artifact and is not committed.)
   yet loaded in a virtualised list is not included. Hidden subtrees
   (`display:none`, `visibility:hidden`, `opacity:0`) and visually hidden
   `sr-only` labels are skipped - they contribute no layers and no text.
-- Large pages are capped at 400 elements and 24 levels deep; the popup reports
-  `terpotong` (truncated) when the cap is hit.
+- Large pages are capped at 400 elements and 24 levels deep; the popup shows a
+  **Hasil terpotong** (truncated) warning when the cap is hit.
 
 ## Known limitations
 
@@ -202,10 +215,11 @@ and the popup button, and decodes the resulting clipboard payload. See
   usage rules
 - [spikes/clipboard-dump/STATUS-PASTE.md](spikes/clipboard-dump/STATUS-PASTE.md)
   — raw proof log from Figma Desktop and Figma in the browser
-- [docs/releases/v0.3.2.md](docs/releases/v0.3.2.md) - release notes (real-site
-  proof, hidden-text fix, transparent vector icons); [v0.3.1](docs/releases/v0.3.1.md)
-  - brand identity and first icon set
-- [docs/TODO.md](docs/TODO.md) - open follow-ups (next up: the popup UI redesign)
+- [docs/releases/v0.3.3.md](docs/releases/v0.3.3.md) - release notes (popup UI
+  redesign, light and dark); [v0.3.2](docs/releases/v0.3.2.md) - real-site
+  proof, hidden-text fix, transparent vector icons;
+  [v0.3.1](docs/releases/v0.3.1.md) - brand identity and first icon set
+- [docs/TODO.md](docs/TODO.md) - open follow-ups
 
 ## License
 

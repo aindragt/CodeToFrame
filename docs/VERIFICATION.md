@@ -6,9 +6,9 @@ Figma Desktop and checked against the scene JSON and the clipboard copy-back,
 and for visual features against Chrome's pixels as well — a node-count PASS once
 hid a missing badge label and missing bold. The paste path was also spot-checked
 in Figma in the browser (`figma.com`); see
-[Figma in the browser](#figma-in-the-browser-figmacom) and
-[Real site](#real-site-githubcomaindragtcodetoframe). The raw log with every
-recorded result is
+[Figma in the browser](#figma-in-the-browser-figmacom),
+[Real site](#real-site-githubcomaindragtcodetoframe) and
+[Popup UI](#popup-ui). The raw log with every recorded result is
 [`spikes/clipboard-dump/STATUS-PASTE.md`](../spikes/clipboard-dump/STATUS-PASTE.md).
 
 ## Verification matrix
@@ -22,6 +22,7 @@ recorded result is
 | Paste into Figma in the browser (`figma.com` in Chrome, new Drafts design file) | proven, spot check with the real extension (13 of 13 layers came back identical in the clipboard copy-back: 5 `FRAME`, 6 `TEXT`, 1 `ROUNDED_RECTANGLE`; sizes, fills incl. a 3-stop linear gradient, drop shadow, corner radius, text strings, fonts and alignment unchanged. The UI shows editable `TEXT` and `FRAME` layers — see [Figma in the browser](#figma-in-the-browser-figmacom) and `STATUS-PASTE.md`) |
 | Hidden and visually hidden content (`display:none`, `visibility:hidden`, `opacity:0`, `<script>` JSON payloads, `sr-only` 1x1 clip-rect / `clip-path` labels) | fixed in v0.3.2; unit cases in `tools/dom-convert-test.mjs`, real page re-checked on github.com (12 junk text layers before, 0 leak markers after; see [Real site](#real-site-githubcomaindragtcodetoframe) and `STATUS-PASTE.md`) |
 | Real site: live `github.com/aindragt/CodeToFrame` captured by the unpacked extension, pasted into a new Figma Desktop file | proven, measured (200 layers pasted, 200/200 identical in the clipboard copy-back: 136 `FRAME`, 56 `TEXT`, 8 `ROUNDED_RECTANGLE`; fills, fonts, text strings and sizes unchanged; see [Real site](#real-site-githubcomaindragtcodetoframe)) |
+| Extension popup UI: idle, capturing, success, truncated and error states, light and dark, 360 px and 320 px | fixed in v0.3.3; driven in Chrome 159 with the unpacked extension (real fixture captures `19 elemen / 11 teks / 2 kotak`; a page with 470 extra tiles shows `402 / 4 / 395` plus the amber `Hasil terpotong.` block; the popup's own tab triggers the unsupported-page error; every visible text node measured >= 4.5 : 1 in both themes, min 5.10 : 1 light / 4.81 : 1 dark hover; no horizontal overflow at 320 px; `npm run test:e2e` still passes through the real popup button). See [Popup UI](#popup-ui) |
 | Kerning from `GPOS` (`kern` feature: PairPos formats 1 and 2, extension lookups) and the legacy `kern` table (format 0) | proven in Figma, measured (bundled Inter pairs match Chrome/HarfBuzz exactly; `AVATAR To` glyph x 0/49.727/99.453/147.852/192.695/247.891/321.875/367.266; Figma ink width 510 vs Chrome 511 px, unkerned 549; see `STATUS-PASTE.md`) |
 | Bundled Inter weights: Regular, Medium, SemiBold, Bold | proven |
 | Labels inside styled spans/buttons (badges, pills) | proven |
@@ -129,6 +130,42 @@ Desktop file (`Untitled`). The team file `PBL` was not touched.
   headings were not among the captured nodes. The header's
   "Sign up" pill is a 75 x 32 white frame (radius 6) with a black `Sign up`
   text layer inside it, matching the page.
+
+## Popup UI
+
+`extension/popup.html`, `extension/popup.css` and `extension/popup.js` were
+driven in Chrome 159 (Windows) with the unpacked extension loaded from
+`extension/`, the popup page opened as a tab and the active-tab grant supplied
+by the real `Ctrl+Shift+E` shortcut (the same path as
+`tools/extension-manifest-e2e.mjs`). Screenshots are `docs/assets/popup.png`
+(light success), `docs/assets/popup-dark.png` (dark success) and
+`docs/assets/popup-states.png` (idle / success / error in both themes), all
+360 px wide at 2x.
+
+- **States, from real captures.** A local fixture page captured through the
+  popup button returned `19 elemen / 11 teks / 2 kotak` and rendered the green
+  success panel with the three-column count strip and "Sekarang buka Figma dan
+  tekan Ctrl+V."; a page with 470 extra tiles hit the cap (`402 elemen / 4 teks /
+  395 kotak`) and added the amber `Hasil terpotong.` block. Clicking the button
+  while the popup's own tab was active produced the unsupported-page error
+  (`Halaman ini tidak didukung`, `#status` carries `.bad`, body explains
+  `chrome://` and Web Store). The capturing state was held open with a pending
+  `chrome.runtime.sendMessage`: button disabled, label `Mengambil halaman…`,
+  spinner and `Sedang mengambil halaman…`.
+- **Contrast.** Every visible text node in every state (23-34 nodes per
+  screenshot, 16 state/theme/width combinations) was compared with its nearest
+  opaque background: 0 nodes below 4.5 : 1. Lowest in light: 5.10 : 1 (step
+  number `#5b6577` on `#eceff3`); lowest in dark: 4.81 : 1 (hovered primary
+  button, `#ffffff` on `#23815d`). Token pairs are in `docs/brand/README.md`
+  (Popup UI tokens).
+- **Widths.** 360 px is the fixed popup width; below that the body switches to
+  `width: 100vw`. At 320 px one step line wraps, and `scrollWidth` equals
+  `innerWidth` in every state and theme.
+- **E2E contract.** `#capture` with the label `Capture this page` and the
+  `capture-request` message are unchanged. The idle message is a separate
+  `#idle` panel, so `#status` stays empty until a click; the busy text contains
+  `mengambil` and the success text contains `Ctrl+V` without `.bad`, which is
+  what `tools/extension-manifest-e2e.mjs` waits for.
 
 ## Measured, not guessed
 
