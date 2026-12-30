@@ -1,4 +1,4 @@
-﻿// Ubah elemen DOM (dengan computed style) menjadi deskripsi scene untuk WASM.
+// Ubah elemen DOM (dengan computed style) menjadi deskripsi scene untuk WASM.
 //
 // Dimuat sebagai classic script; lihat catatan di wasm.js.
 //
@@ -1930,6 +1930,7 @@ async function loadInlineSvgs(elements, bank) {
   const doc = elements[0].ownerDocument;
   const win = doc.defaultView;
   if (!bank.byEl) bank.byEl = new Map();
+  if (!bank.vecByEl) bank.vecByEl = new Map();
   const cache = new Map();
   let total = bank.bytes || 0;
   const limit = Math.min(elements.length, MAX_INLINE_SVG_COUNT);
@@ -1937,6 +1938,12 @@ async function loadInlineSvgs(elements, bank) {
     const el = elements[i];
     try {
       const { text, width: cssW, height: cssH } = serializeInlineSvg(el, doc, win);
+      // Simple icons become vector layers (no bitmap at all).
+      const vec = svgVectorLayers(el, win, cssW, cssH);
+      if (vec && vec.length > 0) {
+        bank.vecByEl.set(el, vec);
+        continue;
+      }
       const key = `${cssW}x${cssH}|${text}`;
       let entry = cache.get(key);
       if (entry === undefined) {
@@ -1963,6 +1970,574 @@ async function loadInlineSvgs(elements, bank) {
       // Unserialisable or undecodable SVG: this icon is skipped, the rest works.
     }
   }
+}
+
+// --- Inline <svg> as a Figma vector network --------------------------------
+//
+// A simple inline icon (styling by the svg root, no <defs>, no <use>, solid
+// fill/stroke) becomes one `vector` layer per painted shape instead of a
+// PNG. Anything harder (gradients, <use>, <text>, masks, filters, <image>,
+// non-uniform transforms) returns null from svgVectorLayers and the raster
+// path above still handles it.
+
+const SVG_VECTOR_SHAPES = new Set(["path", "rect", "circle", "ellipse", "line", "polygon", "polyline"]);
+const SVG_VECTOR_SKIP = new Set([
+  "title", "desc", "metadata", "defs", "symbol", "clipPath", "mask", "pattern",
+  "marker", "linearGradient", "radialGradient", "filter", "style", "script",
+  "text", "tspan", "textPath", "image", "use", "foreignObject", "animate",
+  "animateTransform", "animateMotion", "set", "view", "switch", "a",
+]);
+
+const SVG_NUM_RE = /[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/y;
+
+/** SVG arc flags may be written without spaces ("a1 1 0 011 1"). */
+function readSvgFlag(d, i) {
+  while (i < d.length && /\s/.test(d[i])) i++;
+  if (d[i] !== "0" && d[i] !== "1") return null;
+  return { v: d[i] === "1" ? 1 : 0, i: i + 1 };
+}
+
+function readSvgNumber(d, i) {
+  while (i < d.length && /\s/.test(d[i])) i++;
+  SVG_NUM_RE.lastIndex = i;
+  const m = SVG_NUM_RE.exec(d);
+  if (!m) return null;
+  return { v: Number(m[0]), i: SVG_NUM_RE.lastIndex };
+}
+
+function readSvgPair(d, i) {
+  let r = readSvgNumber(d, i);
+  if (!r) return null;
+  const x = r.v;
+  i = r.i;
+  while (i < d.length && /\s/.test(d[i])) i++;
+  if (d[i] === ",") i++;
+  r = readSvgNumber(d, i);
+  if (!r) return null;
+  return { x, y: r.v, i: r.i };
+}
+
+/**
+ * Endpoint parameterisation of an SVG arc -> cu01 [x1 y1 x2 y2] (cu before
+ * cu+1, all in absolute coordinates). Split at the horizontal/vertical
+ * extrema, then each piece becomes one cubic.
+ */
+function arcToCubics(x1, y1, rxIn, ryIn, phiDeg, large, sweep, x2, y2) {
+  let rx = Math.abs(rxIn), ry = Math.abs(ryIn);
+  if (rx < 1e-9 || ry < 1e-9 || (Math.abs(x1 - x2) < 1e-9 && Math.abs(y1 - y2) < 1e-9)) return null;
+  const phi = (phiDeg * Math.PI) / 180;
+  const cos = Math.cos(phi), sin = Math.sin(phi);
+  const dx = (x1 - x2) / 2, dy = (y1 - y2) / 2;
+  const x1p = cos * dx + sin * dy, y1p = -sin * dx + cos * dy;
+  const lam = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+  if (lam > 1) { const s = Math.sqrt(lam); rx *= s; ry *= s; }
+  const rx2 = rx * rx, ry2 = ry * ry;
+  const num = rx2 * ry2 - rx2 * y1p * y1p - ry2 * x1p * x1p;
+  const den = rx2 * y1p * y1p + ry2 * x1p * x1p;
+  const coef = (large === sweep ? -1 : 1) * Math.sqrt(Math.max(0, num / den));
+  const cxp = (coef * rx * y1p) / ry, cyp = (-coef * ry * x1p) / rx;
+  const cx = cos * cxp - sin * cyp + (x1 + x2) / 2;
+  const cy = sin * cxp + cos * cyp + (y1 + y2) / 2;
+  const ang = (ux, uy, vx, vy) => {
+    const dot = ux * vx + uy * vy;
+    const len = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+    const a = Math.acos(Math.max(-1, Math.min(1, dot / len)));
+    return ux * vy - uy * vx < 0 ? -a : a;
+  };
+  const t1 = ang(1, 0, (x1p - cxp) / rx, (y1p - cyp) / ry);
+  let dt = ang((x1p - cxp) / rx, (y1p - cyp) / ry, (-x1p - cxp) / rx, (-y1p - cyp) / ry);
+  if (!sweep && dt > 0) dt -= 2 * Math.PI;
+  if (sweep && dt < 0) dt += 2 * Math.PI;
+  if (Math.abs(dt) < 1e-9) return null;
+  // Split points at the ellipse's axis-aligned extrema (where atan2 of the
+  // tangent rotates by 90 degrees).
+  const n = Math.max(1, Math.ceil(Math.abs(dt) / (Math.PI / 2) - 1e-9));
+  const step = dt / n;
+  const pt = (t) => [cx + rx * Math.cos(t) * cos - ry * Math.sin(t) * sin, cy + rx * Math.cos(t) * sin + ry * Math.sin(t) * cos];
+  const tan = (t) => [-rx * Math.sin(t) * cos - ry * Math.cos(t) * sin, -rx * Math.sin(t) * sin + ry * Math.cos(t) * cos];
+  const k = (4 / 3) * Math.tan(step / 4);
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const t0 = t1 + i * step, t1b = t0 + step;
+    const p0 = pt(t0), p3 = pt(t1b), d0 = tan(t0), d1 = tan(t1b);
+    out.push([p0[0] + k * d0[0], p0[1] + k * d0[1], p3[0] - k * d1[0], p3[1] - k * d1[1], p3[0], p3[1]]);
+  }
+  return out;
+}
+
+/**
+ * SVG path `d` -> moveTo/lineTo/curveTo/close/arcTo ops (absolute). Returns
+ * null when the data cannot be parsed (the caller falls back to a PNG).
+ */
+function parseSvgPathOps(d) {
+  if (typeof d !== "string") return null;
+  const ops = [];
+  let i = 0, cmd = null;
+  let cx = 0, cy = 0, sx = 0, sy = 0, lcx = 0, lcy = 0, lqx = 0, lqy = 0;
+  let prevCurve = false, prevQuad = false;
+  const skip = () => { while (i < d.length && /[\s,]/.test(d[i])) i++; };
+  const atEnd = () => { skip(); return i >= d.length; };
+  const num = () => { const r = readSvgNumber(d, i); if (!r) return null; i = r.i; return r.v; };
+  while (true) {
+    skip();
+    if (i >= d.length) break;
+    if (/[a-zA-Z]/.test(d[i])) {
+      cmd = d[i];
+      i++;
+    } else if (cmd === null) return null;
+    else if (cmd === "M") cmd = "L";
+    else if (cmd === "m") cmd = "l";
+    const rel = cmd === cmd.toLowerCase();
+    const C = cmd.toUpperCase();
+    const pair = () => { const x = num(); if (x === null) return null; skip(); if (d[i] === ",") i++; const y = num(); if (y === null) return null; return [x, y]; };
+    if (C === "Z") {
+      ops.push({ t: "Z" });
+      cx = sx; cy = sy;
+      prevCurve = prevQuad = false;
+      if (!atEnd() && !/[a-zA-Z]/.test(d[i])) return null;
+      continue;
+    }
+    if (C === "M") {
+      const p = pair(); if (!p) return null;
+      const x = rel ? cx + p[0] : p[0], y = rel ? cy + p[1] : p[1];
+      ops.push({ t: "M", x, y });
+      cx = sx = x; cy = sy = y;
+      prevCurve = prevQuad = false;
+      continue;
+    }
+    if (C === "L") {
+      const p = pair(); if (!p) return null;
+      const x = rel ? cx + p[0] : p[0], y = rel ? cy + p[1] : p[1];
+      ops.push({ t: "L", x, y });
+      cx = x; cy = y; prevCurve = prevQuad = false;
+      continue;
+    }
+    if (C === "H") {
+      const xr = num(); if (xr === null) return null;
+      const x = rel ? cx + xr : xr;
+      ops.push({ t: "L", x, y: cy });
+      cx = x; prevCurve = prevQuad = false;
+      continue;
+    }
+    if (C === "V") {
+      const yr = num(); if (yr === null) return null;
+      const y = rel ? cy + yr : yr;
+      ops.push({ t: "L", x: cx, y });
+      cy = y; prevCurve = prevQuad = false;
+      continue;
+    }
+    if (C === "C" || C === "S") {
+      let x1, y1, x2, y2, e;
+      if (C === "C") {
+        const a = pair(), b = pair(), c = pair();
+        if (!a || !b || !c) return null;
+        x1 = rel ? cx + a[0] : a[0]; y1 = rel ? cy + a[1] : a[1];
+        x2 = rel ? cx + b[0] : b[0]; y2 = rel ? cy + b[1] : b[1];
+        e = c;
+      } else {
+        const b = pair(), c = pair();
+        if (!b || !c) return null;
+        x1 = prevCurve ? 2 * cx - lcx : cx;
+        y1 = prevCurve ? 2 * cy - lcy : cy;
+        x2 = rel ? cx + b[0] : b[0]; y2 = rel ? cy + b[1] : b[1];
+        e = c;
+      }
+      const x = rel ? cx + e[0] : e[0], y = rel ? cy + e[1] : e[1];
+      ops.push({ t: "C", x1, y1, x2, y2, x, y });
+      lcx = x2; lcy = y2; cx = x; cy = y; prevCurve = true; prevQuad = false;
+      continue;
+    }
+    if (C === "Q" || C === "T") {
+      let qx, qy;
+      if (C === "Q") {
+        const a = pair(); if (!a) return null;
+        qx = rel ? cx + a[0] : a[0]; qy = rel ? cy + a[1] : a[1];
+      } else {
+        qx = prevQuad ? 2 * cx - lqx : cx;
+        qy = prevQuad ? 2 * cy - lqy : cy;
+      }
+      const e = pair(); if (!e) return null;
+      const x = rel ? cx + e[0] : e[0], y = rel ? cy + e[1] : e[1];
+      ops.push({
+        t: "C",
+        x1: cx + (2 / 3) * (qx - cx), y1: cy + (2 / 3) * (qy - cy),
+        x2: x + (2 / 3) * (qx - x), y2: y + (2 / 3) * (qy - y),
+        x, y,
+      });
+      lqx = qx; lqy = qy; cx = x; cy = y; prevQuad = true; prevCurve = false;
+      continue;
+    }
+    if (C === "A") {
+      const rx = num(), ry = num(), rot = num();
+      if (rx === null || ry === null || rot === null) return null;
+      const f1 = readSvgFlag(d, i); if (!f1) return null;
+      const f2 = readSvgFlag(d, f1.i); if (!f2) return null;
+      i = f2.i;
+      const e = pair(); if (!e) return null;
+      const x = rel ? cx + e[0] : e[0], y = rel ? cy + e[1] : e[1];
+      const cubics = arcToCubics(cx, cy, rx, ry, rot, f1.v, f2.v, x, y);
+      if (cubics) for (const c of cubics) ops.push({ t: "C", x1: c[0], y1: c[1], x2: c[2], y2: c[3], x: c[4], y: c[5] });
+      else ops.push({ t: "L", x, y });
+      cx = x; cy = y; prevCurve = prevQuad = false;
+      continue;
+    }
+    return null;
+  }
+  return ops;
+}
+
+/** SVG basic shape -> path ops (in the shape's own user units). */
+function svgShapeOps(shape) {
+  const n = (name, def = 0) => {
+    const v = parseFloat(shape.getAttribute(name));
+    return Number.isFinite(v) ? v : def;
+  };
+  switch (shape.localName) {
+    case "path":
+      return parseSvgPathOps(shape.getAttribute("d"));
+    case "rect": {
+      const x = n("x"), y = n("y"), w = n("width"), h = n("height");
+      if (!(w > 0 && h > 0)) return [];
+      let rx = n("rx", NaN), ry = n("ry", NaN);
+      if (Number.isNaN(rx) && Number.isNaN(ry)) rx = ry = 0;
+      else if (Number.isNaN(rx)) rx = ry;
+      else if (Number.isNaN(ry)) ry = rx;
+      rx = Math.min(Math.max(rx, 0), w / 2); ry = Math.min(Math.max(ry, 0), h / 2);
+      if (rx === 0 || ry === 0) {
+        return [
+          { t: "M", x, y }, { t: "L", x: x + w, y },
+          { t: "L", x: x + w, y: y + h }, { t: "L", x, y: y + h }, { t: "Z" },
+        ];
+      }
+      const k = 0.5522847498307936;
+      return [
+        { t: "M", x: x + rx, y },
+        { t: "L", x: x + w - rx, y },
+        { t: "C", x1: x + w - rx + k * rx, y1: y, x2: x + w, y2: y + ry - k * ry, x: x + w, y: y + ry },
+        { t: "L", x: x + w, y: y + h - ry },
+        { t: "C", x1: x + w, y1: y + h - ry + k * ry, x2: x + w - rx + k * rx, y2: y + h, x: x + w - rx, y: y + h },
+        { t: "L", x: x + rx, y: y + h },
+        { t: "C", x1: x + rx - k * rx, y1: y + h, x2: x, y2: y + h - ry + k * ry, x, y: y + h - ry },
+        { t: "L", x, y: y + ry },
+        { t: "C", x1: x, y1: y + ry - k * ry, x2: x + rx - k * rx, y2: y, x: x + rx, y },
+        { t: "Z" },
+      ];
+    }
+    case "circle":
+    case "ellipse": {
+      const cx = n("cx"), cy = n("cy");
+      const rx = shape.localName === "circle" ? n("r") : n("rx");
+      const ry = shape.localName === "circle" ? n("r") : n("ry");
+      if (!(rx > 0 && ry > 0)) return [];
+      const k = 0.5522847498307936;
+      return [
+        { t: "M", x: cx + rx, y: cy },
+        { t: "C", x1: cx + rx, y1: cy + k * ry, x2: cx + k * rx, y2: cy + ry, x: cx, y: cy + ry },
+        { t: "C", x1: cx - k * rx, y1: cy + ry, x2: cx - rx, y2: cy + k * ry, x: cx - rx, y: cy },
+        { t: "C", x1: cx - rx, y1: cy - k * ry, x2: cx - k * rx, y2: cy - ry, x: cx, y: cy - ry },
+        { t: "C", x1: cx + k * rx, y1: cy - ry, x2: cx + rx, y2: cy - k * ry, x: cx + rx, y: cy },
+        { t: "Z" },
+      ];
+    }
+    case "line": {
+      const x1 = n("x1"), y1 = n("y1"), x2 = n("x2"), y2 = n("y2");
+      return [{ t: "M", x: x1, y: y1 }, { t: "L", x: x2, y: y2 }];
+    }
+    case "polygon":
+    case "polyline": {
+      const nums = (shape.getAttribute("points") || "").match(/[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g) || [];
+      if (nums.length < 4) return [];
+      const ops = [];
+      for (let i = 0; i + 1 < nums.length; i += 2) {
+        ops.push({ t: i === 0 ? "M" : "L", x: Number(nums[i]), y: Number(nums[i + 1]) });
+      }
+      if (shape.localName === "polygon") ops.push({ t: "Z" });
+      return ops;
+    }
+    default:
+      return null;
+  }
+}
+
+/** Parse an SVG `transform` attribute into a 2x3 matrix [a b c d e f]. */
+function svgTransformMatrix(attr) {
+  let m = [1, 0, 0, 1, 0, 0];
+  if (!attr) return m;
+  const mul = (p, q) => [
+    p[0] * q[0] + p[2] * q[1], p[1] * q[0] + p[3] * q[1],
+    p[0] * q[2] + p[2] * q[3], p[1] * q[2] + p[3] * q[3],
+    p[0] * q[4] + p[2] * q[5] + p[4], p[1] * q[4] + p[3] * q[5] + p[5],
+  ];
+  const re = /(matrix|translate|scale|rotate|skewX|skewY)\s*\(([^)]*)\)/g;
+  let mm;
+  while ((mm = re.exec(attr)) !== null) {
+    const a = (mm[2].match(/[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g) || []).map(Number);
+    const rad = (d) => (d * Math.PI) / 180;
+    let n = [1, 0, 0, 1, 0, 0];
+    switch (mm[1]) {
+      case "matrix": if (a.length === 6) n = a; break;
+      case "translate": n = [1, 0, 0, 1, a[0] || 0, a[1] || 0]; break;
+      case "scale": n = [a[0] ?? 1, 0, 0, a[1] ?? a[0] ?? 1, 0, 0]; break;
+      case "rotate": {
+        const r = rad(a[0] || 0), c = Math.cos(r), s = Math.sin(r);
+        if (a.length >= 3) {
+          n = [c, s, -s, c, a[1] - c * a[1] + s * a[2], a[2] - s * a[1] - c * a[2]];
+        } else {
+          n = [c, s, -s, c, 0, 0];
+        }
+        break;
+      }
+      case "skewX": n = [1, 0, Math.tan(rad(a[0] || 0)), 1, 0, 0]; break;
+      case "skewY": n = [1, Math.tan(rad(a[0] || 0)), 0, 1, 0, 0]; break;
+    }
+    m = mul(m, n);
+  }
+  return m;
+}
+
+/**
+ * Resolve the viewBox mapping: SVG user units -> CSS px of the element box
+ * (xMidYMid meet, the default). Returns [sx, sy, tx, ty] or null.
+ */
+function svgViewBoxTransform(el, cssW, cssH) {
+  const vb = (el.getAttribute("viewBox") || "").trim().split(/[\s,]+/).map(Number);
+  if (vb.length === 4 && vb.every(Number.isFinite) && vb[2] > 0 && vb[3] > 0) {
+    const [vx, vy, vw, vh] = vb;
+    const par = (el.getAttribute("preserveAspectRatio") || "xMidYMid meet").trim();
+    const s = par.startsWith("none") ? null : Math.min(cssW / vw, cssH / vh);
+    if (s !== null) {
+      let ax = 0.5, ay = 0.5;
+      if (/^xMin/.test(par)) ax = 0; else if (/^xMax/.test(par)) ax = 1;
+      if (/YMin/.test(par)) ay = 0; else if (/YMax/.test(par)) ay = 1;
+      const tx = (cssW - vw * s) * ax - vx * s;
+      const ty = (cssH - vh * s) * ay - vy * s;
+      return [s, s, tx, ty];
+    }
+    return [cssW / vw, cssH / vh, -vx * (cssW / vw), -vy * (cssH / vh)];
+  }
+  // No viewBox: user unit = CSS px, scaled by width/height attributes if any.
+  const wa = parseFloat(el.getAttribute("width")), ha = parseFloat(el.getAttribute("height"));
+  const sx = wa > 0 ? cssW / wa : 1, sy = ha > 0 ? cssH / ha : 1;
+  if (Math.abs(sx - sy) > 1e-6) return null;
+  return [sx, sy, 0, 0];
+}
+
+const _vecMat = {
+  identity: () => [1, 0, 0, 1, 0, 0],
+  mul: (p, q) => [
+    p[0] * q[0] + p[2] * q[1], p[1] * q[0] + p[3] * q[1],
+    p[0] * q[2] + p[2] * q[3], p[1] * q[2] + p[3] * q[3],
+    p[0] * q[4] + p[2] * q[5] + p[4], p[1] * q[4] + p[3] * q[5] + p[5],
+  ],
+  apply: (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]],
+};
+
+/**
+ * Ops -> Figma vector network. `m` maps local coordinates to CSS px. Each
+ * subpath becomes its own vertex/segment run; closed subpaths (even a fill
+ * with no `Z`, as SVG fills do) get the closing segment and a region loop.
+ */
+function opsToNetwork(ops, m, out) {
+  const tr = (x, y) => _vecMat.apply(m, x, y);
+  const addVertex = (x, y) => { out.vertices.push([x, y]); return out.vertices.length - 1; };
+  const addSeg = (a, t0, b, t1) => {
+    const t0z = Math.abs(t0[0]) < 1e-6 && Math.abs(t0[1]) < 1e-6;
+    const t1z = Math.abs(t1[0]) < 1e-6 && Math.abs(t1[1]) < 1e-6;
+    out.segments.push({ start: a, t0: t0z ? [0, 0] : t0, end: b, t1: t1z ? [0, 0] : t1 });
+  };
+  let run = null;
+  let cur = null, curPt = null;
+  let startPt = null, startIdx = -1;
+  let closed = false;
+  const finishRun = (isClosed) => {
+    if (run && run.length >= 2) {
+      if (isClosed) {
+        // A path that repeats its first point before Z already has the closing
+        // segment; otherwise add the segment from the last point back to the
+        // first. Either way the closing vertex is a duplicate of the first.
+        const last = run[run.length - 1];
+        const first = run[0];
+        const atStart = Math.hypot(last.x - first.x, last.y - first.y) < 1e-6;
+        if (!atStart) {
+          out.vertices.push([last.x, last.y]);
+          out.vertices.push([first.x, first.y]);
+          addSeg(out.vertices.length - 2, last.out, out.vertices.length - 1, first.in);
+        }
+        out.regions.push({ windingRule: out._winding, loops: [run.map((p) => p.idx)] });
+      }
+    }
+    run = null;
+  };
+  const newRun = (x, y) => {
+    const p = tr(x, y);
+    startPt = p; curPt = p;
+    run = [{ idx: addVertex(p[0], p[1]), x: p[0], y: p[1], in: [0, 0], out: [0, 0], closed: false }];
+    cur = run[0];
+  };
+  const dropRun = () => { run = null; };
+
+  for (const op of ops) {
+    if (op.t === "M") {
+      finishRun(false);
+      newRun(op.x, op.y);
+    } else if (op.t === "L") {
+      if (!run) continue;
+      const p = tr(op.x, op.y);
+      const lastPt = curPt;
+      if (Math.hypot(p[0] - lastPt[0], p[1] - lastPt[1]) < 1e-6) {
+        continue;
+      }
+      const idx = addVertex(p[0], p[1]);
+      addSeg(cur.idx, [0, 0], idx, [0, 0]);
+      cur = { idx, x: p[0], y: p[1], in: [0, 0], out: [0, 0] };
+      run.push(cur);
+      curPt = p;
+    } else if (op.t === "C") {
+      if (!run) continue;
+      const p = tr(op.x, op.y);
+      if (Math.hypot(p[0] - curPt[0], p[1] - curPt[1]) < 1e-6) continue;
+      const c1 = tr(op.x1, op.y1), c2 = tr(op.x2, op.y2);
+      const idx = addVertex(p[0], p[1]);
+      addSeg(cur.idx, [c1[0] - cur.x, c1[1] - cur.y], idx, [c2[0] - p[0], c2[1] - p[1]]);
+      cur = { idx, x: p[0], y: p[1], in: [c2[0] - p[0], c2[1] - p[1]], out: [0, 0] };
+      run.push(cur);
+      curPt = p;
+    } else if (op.t === "Z") {
+      finishRun(true);
+    }
+  }
+  finishRun(false);
+}
+
+function svgPaintOf(el, win) {
+  const cs = win.getComputedStyle(el);
+  if (!cs) return null;
+  if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse") return null;
+  const fillRaw = (cs.fill || "").trim();
+  const strokeRaw = (cs.stroke || "").trim();
+  // url(...) paints are gradients/patterns: they cannot be baked as a solid
+  // colour, so the caller must fall back to the raster path.
+  const fillUrl = /^url\(/i.test(fillRaw);
+  const strokeUrl = /^url\(/i.test(strokeRaw);
+  const fill = fillRaw && fillRaw !== "none" ? parseColor(fillRaw) : null;
+  const fo = Number(cs.fillOpacity);
+  const stroke = strokeRaw && strokeRaw !== "none" ? parseColor(strokeRaw) : null;
+  const so = Number(cs.strokeOpacity);
+  const sw = px(cs.strokeWidth);
+  const opacity = cs.opacity !== "" ? Number(cs.opacity) : 1;
+  return {
+    fillUrl,
+    strokeUrl,
+    fill: fill ? hexWithAlpha({ hex: fill.hex, alpha: fill.alpha * (Number.isFinite(fo) ? fo : 1) }) : null,
+    stroke: stroke && sw > 0 ? hexWithAlpha({ hex: stroke.hex, alpha: stroke.alpha * (Number.isFinite(so) ? so : 1) }) : null,
+    strokeWidth: sw,
+    fillRule: cs.fillRule === "evenodd" ? 1 : 0,
+    strokeCap: cs.strokeLinecap === "round" ? "round" : cs.strokeLinecap === "square" ? "square" : "none",
+    strokeJoin: cs.strokeLinejoin === "round" ? "round" : cs.strokeLinejoin === "bevel" ? "bevel" : "miter",
+    miterLimit: px(cs.strokeMiterlimit) || 4,
+    dashPattern: (cs.strokeDasharray && cs.strokeDasharray !== "none"
+      ? cs.strokeDasharray.split(/[ ,]+/).map(Number).filter((v) => Number.isFinite(v) && v >= 0)
+      : []),
+    opacity: Number.isFinite(opacity) ? opacity : 1,
+    paintOrder: cs.paintOrder || "normal",
+  };
+}
+
+function hexToRgb(hex) {
+  const h = hex.replace("#", "");
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+}
+
+/**
+ * Inline <svg> -> vector layers, or null when the icon is too complex and
+ * must stay a raster. Shapes are walked in paint order; each painted shape is
+ * one `kind: "vector"` layer. Coordinates are CSS px inside the element box.
+ */
+function svgVectorLayers(el, win, cssW, cssH) {
+  const vb = svgViewBoxTransform(el, cssW, cssH);
+  if (!vb) return null;
+  const rootM = [vb[0], 0, 0, vb[1], vb[2], vb[3]];
+  const layers = [];
+  // The root must be visible and painted at full opacity (it is not a shape).
+  const rootPaint = svgPaintOf(el, win);
+  if (!rootPaint || rootPaint.opacity < 0.999) return null;
+  // Clips, masks and filters change what is painted and have no cheap vector
+  // equivalent, so such an icon stays a raster.
+  const clipped = (node) => {
+    const cs = win.getComputedStyle(node);
+    if (!cs) return true;
+    return (cs.clipPath && cs.clipPath !== "none") ||
+      (cs.mask && cs.mask !== "none") ||
+      (cs.maskImage && cs.maskImage !== "none") ||
+      (cs.filter && cs.filter !== "none");
+  };
+  if (clipped(el)) return null;
+  // Visit shapes in paint order. Fill and stroke of each shape come from its
+  // computed style (the browser has already resolved inheritance and
+  // currentColor). Unsupported constructs fall back to the raster path.
+  const visit = (parent, matrix) => {
+    for (const node of parent.children) {
+      if (node.nodeType !== 1) continue;
+      if (node.namespaceURI !== SVG_NS) return null;
+      const name = node.localName;
+      if (SVG_VECTOR_SKIP.has(name)) {
+        if (name === "defs") continue;
+        return null;
+      }
+      if (clipped(node)) return null;
+      const own = svgPaintOf(node, win);
+      if (own === null) continue;
+      if (own.fillUrl || own.strokeUrl) return null;
+      // Figma keeps opacity per node only, so a shape or group with opacity
+      // stays a raster.
+      if (own.opacity < 0.999) return null;
+      const tf = node.getAttribute("transform");
+      let m = matrix;
+      if (tf) {
+        const tm = svgTransformMatrix(tf);
+        if (Math.abs(tm[1]) > 1e-6 || Math.abs(tm[2]) > 1e-6) return null; // rotated/skewed
+        if (Math.abs(tm[0] - tm[3]) > 1e-6) return null; // non-uniform scale
+        m = _vecMat.mul(matrix, tm);
+      }
+      if (node.children && node.children.length > 0) {
+        if (name !== "g") return null;
+        if (visit(node, m) === null) return null;
+        continue;
+      }
+      if (!SVG_VECTOR_SHAPES.has(name)) return null;
+      if (!own.fill && !own.stroke) continue;
+      const ops = svgShapeOps(node);
+      if (ops === null) return null;
+      if (ops.length === 0) continue;
+      const net = { vertices: [], segments: [], regions: [], _winding: own.fillRule };
+      opsToNetwork(ops, m, net);
+      if (net.segments.length === 0) continue;
+      layers.push({
+        kind: "vector",
+        fill: own.fill,
+        ...(own.stroke ? {
+          stroke: own.stroke,
+          strokeWidth: own.strokeWidth,
+          strokeCap: own.strokeCap,
+          strokeJoin: own.strokeJoin,
+          miterLimit: own.miterLimit,
+          ...(own.dashPattern.length > 0 ? { dashPattern: own.dashPattern } : {}),
+        } : {}),
+        vertices: net.vertices.map((p) => [round2(p[0]), round2(p[1])]),
+        segments: net.segments.map((s) => ({
+          start: s.start,
+          end: s.end,
+          ...((s.t0[0] || s.t0[1]) ? { tStart: [round2(s.t0[0]), round2(s.t0[1])] } : {}),
+          ...((s.t1[0] || s.t1[1]) ? { tEnd: [round2(s.t1[0]), round2(s.t1[1])] } : {}),
+        })),
+        regions: net.regions.map((r) => ({ windingRule: r.windingRule, loops: r.loops })),
+      });
+      if (layers.length > 24) return null;
+    }
+    return true;
+  };
+  if (visit(el, rootM) !== true || layers.length === 0) return null;
+  return layers;
 }
 
 // ---------------------------------------------------------------------------
@@ -2806,6 +3381,7 @@ function sceneFromElement(root, options = {}) {
     skipped: 0,
     images: 0,
     imagesSkipped: 0,
+    vectors: 0,
     fonts: 0,
     truncated: false,
   };
@@ -3157,25 +3733,12 @@ function sceneFromElement(root, options = {}) {
     let layers = resolveLayers(parseBackgroundLayers(style, width, height));
     const shadows = parseShadows(style.boxShadow);
 
-    // Inline <svg>: a leaf bitmap (rasterised ahead of time by loadInlineSvgs
-    // with the page's computed styles baked in). Its DOM children are SVG
-    // shapes, never HTML boxes, so they must not be walked as elements.
+    // Inline <svg>: a leaf. A simple icon becomes editable `vector` children
+    // (computed styles, viewBox and transforms resolved to CSS px); anything
+    // more complex keeps the 4x PNG fill from loadInlineSvgs. Its DOM children
+    // are SVG shapes, never HTML boxes, so they must not be walked.
     if (isSvgRoot(el)) {
-      const img = bank && bank.byEl ? bank.byEl.get(el) : null;
-      if (!img) {
-        stats.skipped++;
-        return null;
-      }
-      usedHashes.add(img.hash);
-      stats.images++;
-      stats.elements++;
-      const svgLayers = [
-        { kind: "image", hash: img.hash, width: img.width, height: img.height, mode: "FILL" },
-        ...layers,
-      ];
-      const barSpecs = [];
-      if (border && border.kind === "bars") barSpecs.push(...border.bars);
-      barSpecs.push(...outlineBars(style, width, height));
+      const vecLayers = bank && bank.vecByEl ? bank.vecByEl.get(el) : null;
       const base = {
         name: labelFor(el),
         width,
@@ -3185,27 +3748,67 @@ function sceneFromElement(root, options = {}) {
         fill: hexWithAlpha(bg),
         radius,
         ...borderFields(border),
-        layers: svgLayers,
         ...(shadows.length > 0 ? { shadows } : {}),
         ...(opacity < 1 ? { opacity } : {}),
       };
-      if (barSpecs.length === 0) {
+      const barSpecs = [];
+      if (border && border.kind === "bars") barSpecs.push(...border.bars);
+      barSpecs.push(...outlineBars(style, width, height));
+      const barChildren = barSpecs.map((bar) => ({
+        rect: {
+          name: bar.name,
+          x: round2(pos.x + bar.x),
+          y: round2(pos.y + bar.y),
+          width: bar.width,
+          height: bar.height,
+          fill: bar.fill,
+        },
+      }));
+      if (vecLayers && vecLayers.length > 0) {
+        // Vector children live in the svg box: origin at the element's top-left.
+        const vecChildren = vecLayers.map((vec) => {
+          const { kind: _kind, ...spec } = vec;
+          return {
+            vector: {
+              ...spec,
+              name: vec.name || labelFor(el),
+              width,
+              height,
+              x: pos.x,
+              y: pos.y,
+            },
+          };
+        });
+        stats.vectors = (stats.vectors || 0) + vecChildren.length;
+        stats.elements += vecChildren.length;
+        return {
+          frame: {
+            ...base,
+            ...(layers.length > 0 ? { layers } : {}),
+            children: [...vecChildren, ...barChildren].map((c) =>
+              shiftInto(c, pos, originX, originY)
+            ),
+          },
+        };
+      }
+      const img = bank && bank.byEl ? bank.byEl.get(el) : null;
+      if (!img) {
+        stats.skipped++;
+        return null;
+      }
+      usedHashes.add(img.hash);
+      stats.images++;
+      stats.elements++;
+      const svgLayers = [{ kind: "image", hash: img.hash, width: img.width, height: img.height, mode: "FILL" }, ...layers];
+      const imageBase = { ...base, layers: svgLayers };
+      if (barChildren.length === 0) {
         stats.rects++;
-        return { rect: base };
+        return { rect: imageBase };
       }
       return {
         frame: {
-          ...base,
-          children: barSpecs.map((bar) => ({
-            rect: {
-              name: bar.name,
-              x: round2(pos.x + bar.x),
-              y: round2(pos.y + bar.y),
-              width: bar.width,
-              height: bar.height,
-              fill: bar.fill,
-            },
-          })),
+          ...imageBase,
+          children: barChildren.map((c) => shiftInto(c, pos, originX, originY)),
         },
       };
     }
@@ -3594,6 +4197,8 @@ function sceneFromElement(root, options = {}) {
   NS.cssTextFontFaces = cssTextFontFaces;
   NS.sha1Hex = sha1Hex;
   NS.parseColor = parseColor;
+  NS.parseSvgPathOps = parseSvgPathOps;
+  NS.svgVectorLayers = svgVectorLayers;
 })();
 
 function round2(n) {

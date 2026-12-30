@@ -1,9 +1,12 @@
-# Vector nodes for inline SVG icons — research notes
+# Vector nodes for inline SVG icons
 
-Status: research only (2026-12-30). Nothing in this note is shipped; the
-extension still rasterises inline `<svg>` to a 4x PNG image fill. These notes
-record what the fig-kiwi schema and a real Figma payload say a `VECTOR` node
-needs, so implementation can start without re-deriving it.
+Status: shipped in the working tree for v0.5.0 (2026-12-30). A simple inline
+`<svg>` now becomes an editable `VECTOR` node (a `vector` child of the `<svg>`
+box's `FRAME`); the 4x PNG image fill remains the fallback for anything the
+converter cannot represent exactly. **Figma Desktop/Web paste of a VECTOR
+payload has not been done yet**, so the notes below are schema/wire-format and
+unit-test evidence only, not a Figma render. They record what the fig-kiwi
+schema and a real Figma payload say a `VECTOR` node needs.
 
 ## Where the schema lives
 
@@ -125,22 +128,59 @@ L3.897 3.366 L6.631 0.631 C6.769 0.483 6.765 0.253 6.622 0.110 C6.479 -0.033 6.2
 L3.366 2.836 L0.631 0.101 Z
 ```
 
-## What the extension produces today
+## What the extension produces today (v0.5.0)
 
-- Real v0.4.0 payloads contain **zero** `vectorData` / `fillGeometry` nodes
-  (only `DOCUMENT`, `CANVAS`, `FRAME`, `ROUNDED_RECTANGLE`, `TEXT`).
-- `extension/dom-to-scene.js` rasterises inline `<svg>` to PNG at 4x:
-  `rasterizeSvg` (~1551), `rasterizeSvgText` (~1892), called from
-  `loadInlineSvgs` (~1928); the resulting image is attached as a
-  `{ kind: "image", hash, width, height, mode: "FILL" }` layer (~3160–3173).
-- `crates/core/src/scene/mod.rs` has no vector node builder. `VECTOR` only
-  appears in a name list around line 726. Blobs are appended to
-  `Builder.blobs` (`image_blob_index`, ~832); `paste::resolve` writes the
-  `blobs` array (~28).
-- Scene JSON is documented in `crates/core/src/wasm.rs` (`build_from_json`,
-  ~213): elements are `frame`, `rect` or `text`.
+- A payload decoded from the real converter output (`#svgwrap` in
+  `tools/dom-convert-test.mjs`) contains one `VECTOR` node (`type=6`,
+  `vectorData.vectorNetworkBlob` → a 228-byte blob with header `6, 4, 1`,
+  trailing `0`) inside a `FRAME` named `svg#icon1`; icon2 (`<use>`) and icon3
+  (gradient `url(#…)`) stay `ROUNDED_RECTANGLE` image fills.
+- `extension/dom-to-scene.js`:
+  - `svgVectorLayers(el, win, w, h)` (~2450) walks the inline `<svg>` in paint
+    order and returns one `{ kind: "vector", fill, stroke?, strokeWidth, …,
+    vertices, segments, regions }` per painted shape. Shapes: `path`
+    (`M L H V C S Q T A Z`, absolute/relative, arcs → cubics), `rect`
+    (rounded corners via the kappa constant), `circle`, `ellipse`, `line`,
+    `polygon`, `polyline`, nested `<g>` (translate/scale only). Coordinates are
+    CSS px inside the icon box.
+  - `opsToNetwork` closes each subpath with a duplicate vertex only when the
+    last point is not already the first; zero-length `L` and no-op `C` are
+    skipped; closed subpaths become a region loop, open ones stroke only;
+    `fill-rule="evenodd"` becomes `windingRule: 1`.
+  - The `sceneFromElement` svg branch (~3720) emits the `<svg>` box as a
+    `FRAME` (fill/border/shadow of the element) whose `children` are the
+    `vector` nodes; `stats.vectors` counts them.
+  - Falls back to the 4x PNG path (returns `null`) for: `url(` paints
+    (gradients/patterns), `<use>`, `<text>`, `<image>`, any skip-listed tag
+    except `<defs>` (skipped silently), opacity < 1 on the root/group/shape,
+    rotated/skewed/non-uniform transforms, non-`<g>` containers, clip-path,
+    mask, filter, >24 shapes, unparseable path data.
+- `crates/core/src/scene/vector.rs`: `encode_vector_network` /
+  `decode_vector_network` (inverse of the layout above) and bounds; unit tests
+  round-trip a square and reject truncated/out-of-range blobs.
+- `crates/core/src/scene/mod.rs`: `Element::Vector(VectorSpec)` +
+  `emit_vector` (~972): clones `Templates::node("VECTOR")`, sets size,
+  transform, name, `fillPaints`/`strokePaints` (SOLID with opacity),
+  `strokeWeight`, `strokeCap` (30), `strokeJoin` (31), `miterLimit` (25),
+  `dashPattern` (13), `vectorData: { vectorNetworkBlob: <new index>,
+  normalizedSize: {0, 0} }`, `handleMirroring` (44) and appends the blob to
+  `Builder.blobs`.
+- `crates/core/src/wasm.rs`: `vector_from_json` (~416) +
+  `Element::Vector` in `element_from_json`; scene JSON gained a `vector`
+  element kind (documented at `build_from_json` ~212). Tests:
+  `json_vector_element_becomes_a_vector_node_with_a_network_blob`,
+  `json_vector_is_a_child_of_its_svg_frame`,
+  `json_vector_element_without_vertices_is_an_error`.
+- Tests: `tools/dom-convert-test.mjs` asserts the `#svgwrap` icon1 vector,
+  icon2/icon3 raster fallbacks, `#svgshapes` (cubic, rect, circle, line,
+  polygon, polyline, even-odd hole, translated `<g>`) and `#svgfallback`
+  (opacity, rotated, `<text>`, clip-path stay PNG); `cargo test` (37 wasm/core
+  tests) and `npm run test:e2e` pass.
+- Not yet done: paste a VECTOR payload in Figma Desktop and copy it back
+  (node count + screenshot). Vertex/segment `flag` = 0 and `normalizedSize`
+  `{0,0}` are from the only known sample and unverified against Figma.
 
-## Proposed v0.5.0 plan
+## Original v0.5.0 plan (implemented as above)
 
 1. **Extension** (`extension/dom-to-scene.js`): for a simple inline `<svg>`
    whose shapes are `path`/`rect`/`circle`/`ellipse`/`line`/`polygon`/`polyline`

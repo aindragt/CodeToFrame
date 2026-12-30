@@ -209,7 +209,10 @@ fn pack(status: u8, data: &[u8]) -> *mut u8 {
 /// }
 /// ```
 ///
-/// Frames nest through `children`; `rect` and `text` are leaves.
+/// Frames nest through `children`; `rect` and `text` are leaves. A `vector`
+/// element (`name`, `x`, `y`, `width`, `height`, `vertices`, `segments`,
+/// `regions`, `fill`, `stroke`, …) is a `VECTOR` node; the converter emits it
+/// as a child of the `<svg>` box's `FRAME` (see `vector_from_json`).
 fn build_from_json(text: &str) -> crate::Result<String> {
     let root: serde_json::Value = serde_json::from_str(text)
         .map_err(|e| crate::Error(format!("scene JSON: {e}")))?;
@@ -325,6 +328,10 @@ fn element_from_json(
         }));
     }
 
+    if let Some(vec) = v.get("vector") {
+        return Ok(Element::Vector(vector_from_json(vec)?));
+    }
+
     if let Some(text) = v.get("text") {
         let characters = text
             .get("characters")
@@ -396,8 +403,120 @@ fn element_from_json(
     }
 
     Err(crate::Error(
-        "each element needs one of `frame`, `rect` or `text`".into(),
+        "each element needs one of `frame`, `rect`, `text` or `vector`".into(),
     ))
+}
+
+/// `vector: { name, x, y, width, height, vertices: [[x,y],…],
+/// segments: [{ start, tStart: [x,y], end, tEnd: [x,y] }],
+/// regions: [{ windingRule: 0|1, loops: [[vertexIndex,…],…] }],
+/// fill, stroke, strokeWidth, strokeAlign: "center"|"inside"|"outside",
+/// strokeCap: "none"|"round"|"square", strokeJoin: "miter"|"bevel"|"round",
+/// miterLimit, dashPattern: [..], opacity }`
+///
+/// A closed region's closing vertex is the duplicate of its first vertex, as
+/// in the wire format (see `docs/VECTOR-NODES.md`).
+fn vector_from_json(vec: &serde_json::Value) -> crate::Result<crate::scene::VectorSpec> {
+    use crate::scene::{Region, Segment, VectorNetwork, Vertex};
+    let pair = |v: &serde_json::Value, what: &str| -> crate::Result<(f32, f32)> {
+        let a = v
+            .as_array()
+            .filter(|a| a.len() == 2)
+            .ok_or_else(|| crate::Error(format!("vector {what} must be [x, y]")))?;
+        let x = a[0].as_f64().ok_or_else(|| crate::Error(format!("vector {what} x")))?;
+        let y = a[1].as_f64().ok_or_else(|| crate::Error(format!("vector {what} y")))?;
+        Ok((x as f32, y as f32))
+    };
+    let mut vertices = Vec::new();
+    if let Some(arr) = vec.get("vertices").and_then(|v| v.as_array()) {
+        for p in arr {
+            let (x, y) = pair(p, "vertex")?;
+            vertices.push(Vertex { x, y });
+        }
+    }
+    let mut segments = Vec::new();
+    if let Some(arr) = vec.get("segments").and_then(|v| v.as_array()) {
+        for s in arr {
+            let start = s.get("start").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let end = s.get("end").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let t_start = match s.get("tStart") {
+                Some(v) => pair(v, "tStart")?,
+                None => (0.0, 0.0),
+            };
+            let t_end = match s.get("tEnd") {
+                Some(v) => pair(v, "tEnd")?,
+                None => (0.0, 0.0),
+            };
+            segments.push(Segment { start, t_start, end, t_end });
+        }
+    }
+    let mut regions = Vec::new();
+    if let Some(arr) = vec.get("regions").and_then(|v| v.as_array()) {
+        for r in arr {
+            let winding_rule = r.get("windingRule").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let mut loops = Vec::new();
+            if let Some(ls) = r.get("loops").and_then(|v| v.as_array()) {
+                for lp in ls {
+                    let idx: Vec<u32> = lp
+                        .as_array()
+                        .map(|a| a.iter().map(|v| v.as_u64().unwrap_or(0) as u32).collect())
+                        .unwrap_or_default();
+                    if !idx.is_empty() {
+                        loops.push(idx);
+                    }
+                }
+            }
+            if !loops.is_empty() {
+                regions.push(Region { winding_rule, loops });
+            }
+        }
+    }
+    if vertices.is_empty() {
+        return Err(crate::Error("vector element needs `vertices`".into()));
+    }
+    let n = vertices.len() as u32;
+    for s in &segments {
+        if s.start >= n || s.end >= n {
+            return Err(crate::Error("vector segment vertex index out of range".into()));
+        }
+    }
+    let fill = color_opt(vec, "fill")?;
+    let stroke = color_opt(vec, "stroke")?;
+    Ok(crate::scene::VectorSpec {
+        name: str_field(vec, "name", "Vector"),
+        size: (num_field(vec, "width", 100.0), num_field(vec, "height", 100.0)),
+        position: (num_field(vec, "x", 0.0), num_field(vec, "y", 0.0)),
+        network: VectorNetwork {
+            vertices,
+            segments,
+            regions,
+        },
+        fill,
+        stroke,
+        stroke_width: num_field(vec, "strokeWidth", 1.0),
+        stroke_align: match vec.get("strokeAlign").and_then(|v| v.as_str()) {
+            Some("inside") => crate::scene::enum_values::STROKE_ALIGN_INSIDE,
+            Some("outside") => 2,
+            _ => crate::scene::enum_values::STROKE_ALIGN_CENTER,
+        },
+        stroke_cap: match vec.get("strokeCap").and_then(|v| v.as_str()) {
+            Some("round") => crate::scene::enum_values::STROKE_CAP_ROUND,
+            Some("square") => crate::scene::enum_values::STROKE_CAP_SQUARE,
+            _ => crate::scene::enum_values::STROKE_CAP_NONE,
+        },
+        stroke_join: match vec.get("strokeJoin").and_then(|v| v.as_str()) {
+            Some("bevel") => crate::scene::enum_values::STROKE_JOIN_BEVEL,
+            Some("round") => crate::scene::enum_values::STROKE_JOIN_ROUND,
+            _ => crate::scene::enum_values::STROKE_JOIN_MITER,
+        },
+        miter_limit: num_field(vec, "miterLimit", 4.0),
+        dash_pattern: vec
+            .get("dashPattern")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|v| v.as_f64().map(|n| n as f32)).collect())
+            .unwrap_or_default(),
+        opacity: num_field(vec, "opacity", 1.0),
+    })
 }
 
 /// One `@font-face` file the extension found for this text node, in CSS
@@ -885,6 +1004,158 @@ mod tests {
         }"##;
         let html = build_from_json(json).expect("bad image entries must not fail the paste");
         assert!(html.contains("<!--(figma)"));
+    }
+
+    #[test]
+    fn json_vector_element_becomes_a_vector_node_with_a_network_blob() {
+        let json = r##"{
+          "name": "VecTest",
+          "elements": [
+            { "vector": { "name": "Icon", "x": 12, "y": 8, "width": 24, "height": 24,
+                          "fill": "#336699",
+                          "vertices": [[2,2],[22,2],[22,22],[2,22],[2,2]],
+                          "segments": [
+                            { "start": 0, "end": 1 }, { "start": 1, "end": 2 },
+                            { "start": 2, "end": 3 }, { "start": 3, "end": 4 } ],
+                          "regions": [ { "windingRule": 1, "loops": [[0,1,2,3]] } ] } },
+            { "vector": { "name": "Line", "width": 24, "height": 24, "fill": null,
+                          "stroke": "#ff0000", "strokeWidth": 2, "strokeCap": "round",
+                          "strokeJoin": "bevel", "miterLimit": 6, "dashPattern": [4, 2],
+                          "vertices": [[2,12],[22,12]],
+                          "segments": [ { "start": 0, "tStart": [0, -4], "end": 1, "tEnd": [0, 4] } ] } }
+          ]
+        }"##;
+        let html = build_from_json(json).expect("vector scene must build");
+        let raw = crate::extract_from_cf_html(&html).expect("payload");
+        let payload = crate::Payload::decode(&raw).expect("decode payload");
+        let codec = crate::Codec::new(&payload.schema);
+        let msg = codec
+            .decode_by_name("Message", &payload.message_bytes().unwrap())
+            .expect("decode message");
+        let nodes = msg.array("nodeChanges").unwrap();
+        let find = |name: &str| {
+            nodes
+                .iter()
+                .filter_map(|n| n.as_message())
+                .find(|n| n.text("name") == Some(name))
+                .unwrap()
+        };
+        let blobs = msg.array("blobs").unwrap();
+        let blob_bytes = |index: usize| -> Vec<u8> {
+            blobs[index]
+                .as_message()
+                .unwrap()
+                .array("bytes")
+                .unwrap()
+                .iter()
+                .map(|b| match b {
+                    Value::Byte(x) => *x,
+                    other => panic!("blob byte: {other:?}"),
+                })
+                .collect()
+        };
+
+        let icon = find("Icon");
+        assert_eq!(icon.get("type"), Some(&Value::Enum(6)), "VECTOR node type");
+        assert_eq!(icon.float("size").is_none(), true, "size is a struct");
+        assert_eq!(icon.sub("size").unwrap().float("x"), Some(24.0));
+        assert_eq!(icon.sub("transform").unwrap().float("m02"), Some(12.0));
+        assert_eq!(icon.sub("transform").unwrap().float("m12"), Some(8.0));
+        let fp = icon.array("fillPaints").unwrap();
+        assert_eq!(fp.len(), 1);
+        assert_eq!(fp[0].as_message().unwrap().get("type"), Some(&Value::Enum(0)));
+        assert!(icon.array("strokePaints").unwrap().is_empty());
+        assert_eq!(icon.float("strokeWeight"), Some(0.0));
+        let vd = icon.sub("vectorData").unwrap();
+        let idx = vd.uint("vectorNetworkBlob").unwrap() as usize;
+        assert_eq!(vd.sub("normalizedSize").unwrap().float("x"), Some(0.0));
+        let net = crate::scene::VectorNetwork::decode(&blob_bytes(idx)).expect("network blob");
+        assert_eq!(net.vertices.len(), 5);
+        assert_eq!(net.segments.len(), 4);
+        assert_eq!(net.regions.len(), 1);
+        assert_eq!(net.regions[0].winding_rule, 1);
+        assert_eq!(net.regions[0].loops, vec![vec![0, 1, 2, 3]]);
+        assert_eq!(net.vertices[1], crate::scene::Vertex { x: 22.0, y: 2.0 });
+        assert_eq!(net.segments[0].start, 0);
+        assert_eq!(net.segments[3].end, 4);
+        assert_eq!(net.segments[0].t_start, (0.0, 0.0));
+
+        let line = find("Line");
+        assert!(line.array("fillPaints").unwrap().is_empty());
+        let sp = line.array("strokePaints").unwrap();
+        assert_eq!(sp.len(), 1);
+        assert_eq!(sp[0].as_message().unwrap().get("type"), Some(&Value::Enum(0)));
+        assert_eq!(line.float("strokeWeight"), Some(2.0));
+        assert_eq!(line.get("strokeCap"), Some(&Value::Enum(1)), "round");
+        assert_eq!(line.get("strokeJoin"), Some(&Value::Enum(1)), "bevel");
+        assert_eq!(line.float("miterLimit"), Some(6.0));
+        let dash = line.array("dashPattern").unwrap();
+        assert_eq!(dash.len(), 2);
+        assert_eq!(dash[0].as_f32(), Some(4.0));
+        assert_eq!(dash[1].as_f32(), Some(2.0));
+        let lidx = line.sub("vectorData").unwrap().uint("vectorNetworkBlob").unwrap() as usize;
+        assert_ne!(lidx, idx, "each vector node gets its own blob");
+        let lnet = crate::scene::VectorNetwork::decode(&blob_bytes(lidx)).unwrap();
+        assert_eq!(lnet.segments[0].t_start, (0.0, -4.0));
+        assert_eq!(lnet.segments[0].t_end, (0.0, 4.0));
+
+        // The payload re-encodes byte-identically through the real encoder.
+        let re = codec.encode_by_name("Message", &msg).expect("re-encode");
+        let msg2 = codec.decode_by_name("Message", &re).expect("re-decode");
+        assert_eq!(msg2.array("nodeChanges").unwrap().len(), nodes.len());
+    }
+
+    #[test]
+    fn json_vector_is_a_child_of_its_svg_frame() {
+        // The converter emits a FRAME for the <svg> box and its shapes as
+        // `vector` children in frame-local px (x/y 0 when the svg is top-level).
+        let json = r##"{
+          "name": "IconPage",
+          "elements": [
+            { "frame": { "name": "svg#icon1", "x": 10, "y": 20, "width": 24, "height": 24,
+                         "fill": null,
+                         "children": [
+                           { "vector": { "name": "svg#icon1", "x": 0, "y": 0, "width": 24, "height": 24,
+                                         "fill": "#336699",
+                                         "vertices": [[2,2],[22,2],[22,22],[2,22],[2,22],[2,2]],
+                                         "segments": [ { "start": 0, "end": 1 }, { "start": 1, "end": 2 },
+                                                       { "start": 2, "end": 3 }, { "start": 4, "end": 5 } ],
+                                         "regions": [ { "windingRule": 0, "loops": [[0,1,2,3]] } ] } } ] } }
+          ]
+        }"##;
+        let html = build_from_json(json).expect("vector child scene must build");
+        let raw = crate::extract_from_cf_html(&html).expect("payload");
+        let payload = crate::Payload::decode(&raw).expect("decode payload");
+        let codec = crate::Codec::new(&payload.schema);
+        let msg = codec
+            .decode_by_name("Message", &payload.message_bytes().unwrap())
+            .expect("decode message");
+        let nodes = msg.array("nodeChanges").unwrap();
+        let find = |name: &str| {
+            nodes
+                .iter()
+                .filter_map(|n| n.as_message())
+                .find(|n| n.text("name") == Some(name))
+                .unwrap_or_else(|| panic!("node {name} missing"))
+        };
+        let frame = find("svg#icon1");
+        let vector = nodes
+            .iter()
+            .filter_map(|n| n.as_message())
+            .find(|n| n.get("type") == Some(&Value::Enum(6)))
+            .expect("a VECTOR node");
+        assert_eq!(vector.text("name"), Some("svg#icon1"));
+        assert_eq!(vector.sub("transform").unwrap().float("m02"), Some(0.0));
+        assert_eq!(frame.sub("transform").unwrap().float("m02"), Some(10.0));
+    }
+
+    #[test]
+    fn json_vector_element_without_vertices_is_an_error() {
+        let json = r##"{ "elements": [ { "vector": { "name": "Bad", "segments": [] } } ] }"##;
+        assert!(build_from_json(json).is_err());
+        let json = r##"{ "elements": [ { "vector": { "name": "Bad", "vertices": [[0,0]],
+                     "segments": [ { "start": 0, "end": 5 } ] } } ] }"##;
+        assert!(build_from_json(json).is_err());
     }
 
     #[test]

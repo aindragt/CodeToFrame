@@ -170,6 +170,22 @@ second line
     <svg id="icon2" width="16" height="16" viewBox="0 0 16 16" fill="#cc0000"><use href="#sym-square"/></svg>
     <svg id="icon3" width="16" height="16" viewBox="0 0 16 16"><defs><linearGradient id="g1"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs><rect width="16" height="16" fill="url(#g1)"/></svg>
   </div>
+  <div id="svgshapes" style="width: 300px; height: 60px; background: #ffffff;">
+    <svg id="sh-curve" width="24" height="24" viewBox="0 0 24 24"><path d="M2 12C2 6 22 6 22 12" fill="none" stroke="#111111" stroke-width="2" stroke-linecap="round"/></svg>
+    <svg id="sh-rect" width="24" height="24" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="10" fill="#00cc00"/></svg>
+    <svg id="sh-circle" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="#0000cc"/></svg>
+    <svg id="sh-line" width="24" height="24" viewBox="0 0 24 24"><line x1="2" y1="20" x2="22" y2="4" stroke="#cc00cc" stroke-width="1.5"/></svg>
+    <svg id="sh-poly" width="24" height="24" viewBox="0 0 24 24"><polygon points="4,20 12,4 20,20" fill="#cc8800"/></svg>
+    <svg id="sh-open" width="24" height="24" viewBox="0 0 24 24"><polyline points="2,12 12,2 22,12" fill="none" stroke="#0088cc" stroke-width="2"/></svg>
+    <svg id="sh-hole" width="24" height="24" viewBox="0 0 24 24"><path d="M3 3h18v18H3z M8 8v8h8V8z" fill="#222222" fill-rule="evenodd"/></svg>
+    <svg id="sh-group" width="24" height="24" viewBox="0 0 24 24"><g transform="translate(2 2)" fill="#880000"><rect width="6" height="6"/><rect x="8" width="6" height="6"/></g></svg>
+  </div>
+  <div id="svgfallback" style="width: 200px; height: 40px; background: #ffffff;">
+    <svg id="fb-opacity" width="16" height="16" viewBox="0 0 16 16" opacity="0.5"><rect width="16" height="16" fill="#000000"/></svg>
+    <svg id="fb-rotate" width="16" height="16" viewBox="0 0 16 16"><rect width="16" height="16" fill="#000000" transform="rotate(45 8 8)"/></svg>
+    <svg id="fb-text" width="16" height="16" viewBox="0 0 16 16"><text x="2" y="12">A</text></svg>
+    <svg id="fb-mask" width="16" height="16" viewBox="0 0 16 16"><defs><clipPath id="cp"><rect width="8" height="8"/></clipPath></defs><rect width="16" height="16" fill="#000000" clip-path="url(#cp)"/></svg>
+  </div>
   <div id="svgraster"><img id="imgsvg" src="/icon.svg" style="width: 24px; height: 24px;"></div>
 </body></html>`;
 
@@ -351,7 +367,9 @@ try {
     deepBox.remove();
     return {
       svgwrap,
-      svgPixels: { icon1: await samplePng(svgwrap.scene, "svg#icon1"), icon2: await samplePng(svgwrap.scene, "svg#icon2"), icon3: await samplePng(svgwrap.scene, "svg#icon3") },
+      svgshapes: await cap("#svgshapes"),
+      svgfallback: await cap("#svgfallback"),
+      svgPixels: { icon2: await samplePng(svgwrap.scene, "svg#icon2"), icon3: await samplePng(svgwrap.scene, "svg#icon3") },
       svgraster: await cap("#svgraster"),
       pseudowrap: grab("#pseudowrap"),
       badgewrap: grab("#badgewrap"),
@@ -543,25 +561,98 @@ try {
   assert(preText && preText.characters === "  two spaces\nsecond line" && preText.width === undefined && preText.height > 13 * 1.3,
     `pre text wrong: ${JSON.stringify(preText)}`);
 
-  // Inline <svg>: computed paint is baked (currentColor), <use> symbols from a
-  // hidden sprite and internal url(#gradient) references resolve, and the
-  // raster is a PNG in scene.images at 4x the CSS box.
-  const swKids = (results.svgwrap.scene.elements[0].frame.children || []).map((c) => c.rect).filter(Boolean);
+  // Inline <svg>: a simple icon becomes vector layers (computed paint baked,
+  // viewBox resolved to CSS px, <path> parsed to a network). <use> sprites and
+  // gradient fills stay on the PNG path, and that path still bakes
+  // currentColor / <use> / url(#gradient) when forced.
+  const swKids = (results.svgwrap.scene.elements[0].frame.children || []).map((c) => c.frame || c.rect).filter(Boolean);
   const icon1 = swKids.find((r) => r.name === "svg#icon1");
   const icon2 = swKids.find((r) => r.name === "svg#icon2");
   const icon3 = swKids.find((r) => r.name === "svg#icon3");
-  assert(icon1 && icon1.layers && icon1.layers[0].kind === "image" && icon1.layers[0].width === 96 && icon1.layers[0].height === 96,
-    `inline svg icon1 layer wrong: ${JSON.stringify(icon1)}`);
+  const v1 = icon1 && icon1.children && icon1.children.map((c) => c.vector).find(Boolean);
+  assert(v1, `simple inline svg should have a vector child: ${JSON.stringify(icon1)}`);
+  assert(v1.fill === "#336699" && v1.width === 24 && v1.height === 24 && v1.x === 0 && v1.y === 0 &&
+    icon1.width === 24 && icon1.height === 24,
+    `vector child box/fill wrong: ${JSON.stringify({ v1, icon1 })}`);
+  assert(JSON.stringify(v1.vertices) === JSON.stringify([[2, 2], [22, 2], [22, 22], [2, 22], [2, 22], [2, 2]]),
+    `vector vertices wrong: ${JSON.stringify(v1.vertices)}`);
+  assert(v1.segments.length === 4 && JSON.stringify(v1.segments) === JSON.stringify([{ start: 0, end: 1 }, { start: 1, end: 2 }, { start: 2, end: 3 }, { start: 4, end: 5 }]),
+    `vector segments wrong: ${JSON.stringify(v1.segments)}`);
+  assert(v1.regions.length === 1 && v1.regions[0].windingRule === 0 && JSON.stringify(v1.regions[0].loops) === "[[0,1,2,3]]",
+    `vector region wrong: ${JSON.stringify(v1.regions)}`);
+
+  // Other inline <svg> shapes: each becomes its own vector child of an svg
+  // FRAME. Curves carry relative tangents, circle/ellipse are 4 cubics,
+  // polygon/polyline stay open (no region), a hole is two loops in one
+  // even-odd region, and a translated <g> moves its children.
+  const shKids = (results.svgshapes.scene.elements[0].frame.children || []).map((c) => c.frame).filter(Boolean);
+  const sh = (name) => shKids.find((k) => k.name === `svg#${name}`);
+  const shVec = (name) => (sh(name).children || []).map((c) => c.vector).filter(Boolean);
+  const curve = shVec("sh-curve")[0];
+  assert(shVec("sh-curve").length === 1 && curve.fill === null && curve.stroke === "#111111" && curve.strokeWidth === 2 &&
+    curve.strokeCap === "round" && curve.strokeJoin === "miter" && curve.miterLimit === 4 &&
+    JSON.stringify(curve.vertices) === "[[2,12],[22,12]]" &&
+    JSON.stringify(curve.segments) === JSON.stringify([{ start: 0, end: 1, tStart: [0, -6], tEnd: [0, -6] }]) &&
+    curve.regions.length === 0,
+    `cubic stroke-<path> wrong: ${JSON.stringify(curve)}`);
+  const rectV = shVec("sh-rect")[0];
+  assert(JSON.stringify(rectV.vertices) === "[[3,4],[21,4],[21,14],[3,14],[3,14],[3,4]]" && rectV.segments.length === 4 &&
+    rectV.regions.length === 1 && JSON.stringify(rectV.regions[0].loops) === "[[0,1,2,3]]" && rectV.fill === "#00cc00",
+    `<rect> wrong: ${JSON.stringify(rectV)}`);
+  const circleV = shVec("sh-circle")[0];
+  const k = Math.round(0.5522847498307936 * 8 * 100) / 100;
+  assert(JSON.stringify(circleV.vertices) === JSON.stringify([[20, 12], [12, 20], [4, 12], [12, 4], [20, 12]]) &&
+    circleV.segments.length === 4 && circleV.segments.every((s) => s.tStart && s.tEnd) &&
+    Math.abs(circleV.segments[0].tStart[1] - k) < 0.02 && circleV.regions.length === 1 && circleV.fill === "#0000cc",
+    `<circle> wrong: ${JSON.stringify(circleV)}`);
+  const lineV = shVec("sh-line")[0];
+  assert(JSON.stringify(lineV.vertices) === "[[2,20],[22,4]]" && lineV.segments.length === 1 &&
+    lineV.segments[0].start === 0 && lineV.segments[0].end === 1 && !lineV.segments[0].tStart &&
+    lineV.stroke === "#cc00cc" && lineV.strokeWidth === 1.5 && lineV.regions.length === 0,
+    `<line> wrong: ${JSON.stringify(lineV)}`);
+  const polyV = shVec("sh-poly")[0];
+  assert(JSON.stringify(polyV.vertices) === "[[4,20],[12,4],[20,20],[20,20],[4,20]]" && polyV.segments.length === 3 &&
+    polyV.regions.length === 1 && JSON.stringify(polyV.regions[0].loops) === "[[0,1,2]]" && polyV.fill === "#cc8800",
+    `<polygon> wrong: ${JSON.stringify(polyV)}`);
+  const openV = shVec("sh-open")[0];
+  assert(JSON.stringify(openV.vertices) === "[[2,12],[12,2],[22,12]]" && openV.segments.length === 2 &&
+    openV.regions.length === 0 && openV.fill === null && openV.stroke === "#0088cc",
+    `<polyline> stroke wrong: ${JSON.stringify(openV)}`);
+  const holeV = shVec("sh-hole")[0];
+  assert(holeV.regions.length === 2 && holeV.regions.every((r) => r.windingRule === 1) &&
+    JSON.stringify(holeV.regions[0].loops) === "[[0,1,2,3]]" && JSON.stringify(holeV.regions[1].loops) === "[[6,7,8,9]]" &&
+    holeV.vertices.length === 12 && holeV.segments.length === 8,
+    `even-odd hole wrong: ${JSON.stringify(holeV)}`);
+  const groupVec = shVec("sh-group");
+  assert(groupVec.length === 2 && JSON.stringify(groupVec[0].vertices) === "[[2,2],[8,2],[8,8],[2,8],[2,8],[2,2]]" &&
+    JSON.stringify(groupVec[1].vertices) === "[[10,2],[16,2],[16,8],[10,8],[10,8],[10,2]]" &&
+    groupVec[0].fill === "#880000" && groupVec[1].fill === "#880000",
+    `translated <g> wrong: ${JSON.stringify(groupVec)}`);
+  assert(results.svgshapes.stats.vectors === 9 && results.svgshapes.stats.images === 0 && results.svgshapes.stats.elements === 9,
+    `svg shapes stats wrong: ${JSON.stringify(results.svgshapes.stats)}`);
+
+  // Anything the vector converter cannot represent exactly stays on the PNG
+  // path: element opacity, a rotated shape, <text> and a clip-path/mask.
+  const fbKids = (results.svgfallback.scene.elements[0].frame.children || []).map((c) => c.rect).filter(Boolean);
+  for (const name of ["svg#fb-opacity", "svg#fb-rotate", "svg#fb-text", "svg#fb-mask"]) {
+    const r = fbKids.find((x) => x.name === name);
+    assert(r && r.layers && r.layers[0].kind === "image" && r.layers[0].width === 64 && r.layers[0].height === 64,
+      `${name} must fall back to a raster: ${JSON.stringify(r)}`);
+  }
+  assert(results.svgfallback.stats.vectors === 0 && results.svgfallback.stats.images === 4,
+    `fallback stats wrong: ${JSON.stringify(results.svgfallback.stats)}`);
   assert(icon2 && icon2.layers && icon2.layers[0].kind === "image" && icon2.layers[0].width === 64 && icon2.layers[0].height === 64,
-    `inline svg icon2 layer wrong: ${JSON.stringify(icon2)}`);
-  assert(icon3 && icon3.layers && icon3.layers[0].kind === "image", `inline svg gradient icon missing: ${JSON.stringify(icon3)}`);
-  const iconHashes = [icon1, icon2, icon3].map((i) => i.layers[0].hash);
-  assert(new Set(iconHashes).size === 3 && iconHashes.every((h) => results.svgwrap.scene.images && results.svgwrap.scene.images[h]),
-    `inline svg PNG bytes missing: ${JSON.stringify(iconHashes)}`);
-  assert(results.svgwrap.stats.images === 3 && results.svgwrap.stats.elements === 3 && !JSON.stringify(results.svgwrap.scene).includes("<path"),
+    `<use> sprite icon must stay a raster: ${JSON.stringify(icon2)}`);
+  assert(icon3 && icon3.layers && icon3.layers[0].kind === "image", `gradient icon must stay a raster: ${JSON.stringify(icon3)}`);
+  const iconHashes = [icon2, icon3].map((i) => i.layers[0].hash);
+  assert(new Set(iconHashes).size === 2 && iconHashes.every((h) => results.svgwrap.scene.images && results.svgwrap.scene.images[h]),
+    `raster inline svg PNG bytes missing: ${JSON.stringify(iconHashes)}`);
+  assert(results.svgwrap.stats.vectors === 1 && results.svgwrap.stats.images === 2 && results.svgwrap.stats.elements === 3 && !JSON.stringify(results.svgwrap.scene).includes("<path"),
     `inline svg stats/children wrong: ${JSON.stringify(results.svgwrap.stats)}`);
-  const px1 = results.svgPixels.icon1, px2 = results.svgPixels.icon2, px3 = results.svgPixels.icon3;
-  assert(px1 && px1.w === 96 && px1.rgba.join(",") === "51,102,153,255", `currentColor fill not baked into icon1: ${JSON.stringify(px1)}`);
+  // The two raster icons still bake their computed paint: currentColor fill
+  // is resolved on the SVG (the svgwrap background is white, so icon2's red
+  // fill is only there if computed style was baked) and url(#gradient) works.
+  const px2 = results.svgPixels.icon2, px3 = results.svgPixels.icon3;
   assert(px2 && px2.w === 64 && px2.rgba.join(",") === "204,0,0,255", `<use> symbol from hidden sprite not resolved: ${JSON.stringify(px2)}`);
   assert(px3 && px3.rgba[3] === 255 && px3.rgba[0] > 40 && px3.rgba[2] > 40, `internal url(#gradient) fill broken: ${JSON.stringify(px3)}`);
 

@@ -24,8 +24,8 @@ pub use kiwi::{Codec, Message, Value};
 pub use scene::text::TextSpec;
 pub use scene::{
     BackgroundLayer, Border, BorderStyle, Builder, ConicGradient, Element, Frame, GradientStop,
-    Guid, ImageFill, ImageScaleMode, LinearGradient, RadialGradient, Rect, Rgba, Scene, Shadow,
-    Templates,
+    Guid, ImageFill, ImageScaleMode, LinearGradient, RadialGradient, Rect, Region, Rgba, Scene,
+    Segment, Shadow, Templates, VectorNetwork, VectorSpec, Vertex,
 };
 
 // `PasteOptions` is declared below in this module.
@@ -143,6 +143,7 @@ fn scene_fallback_text(scene: &Scene) -> String {
             }
             Element::Rect(rect) => out.push(rect.name.clone()),
             Element::Text(text) => out.push(text.characters.clone()),
+            Element::Vector(vec) => out.push(vec.name.clone()),
         }
     }
     let mut lines = Vec::new();

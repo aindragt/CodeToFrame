@@ -51,12 +51,21 @@ which release) when it ships.
 
 ## Open follow-ups
 
-- **True vector nodes for inline SVG icons (v0.5.0 theme, research done).**
-  Icons currently ship as 4x PNG image fills (sharp, but not editable paths).
-  Emitting `VECTOR` nodes from the SVG shapes would make them editable in
-  Figma. Research notes (schema fields, the decoded `vectorNetworkBlob` wire
-  format, the sample `VECTOR` node and a proposed plan) are in
-  [VECTOR-NODES.md](VECTOR-NODES.md); not implemented yet.
+- **True vector nodes for inline SVG icons — shipped in v0.5.0 (Figma paste
+  not yet verified).** A simple inline `<svg>` becomes editable `VECTOR`
+  nodes: `extension/dom-to-scene.js` converts `path`/`rect`/`circle`/`ellipse`/
+  `line`/`polygon`/`polyline`/`<g>` shapes with solid fill/stroke to a
+  `vectorNetworkBlob` (`svgVectorLayers`, `opsToNetwork`), emitted as `vector`
+  children of the `<svg>` box's `FRAME`; gradients, `<use>`, `<text>`,
+  `<image>`, opacity, rotation/skew, clip-path/mask/filter and other complex
+  SVGs keep the 4x PNG fill. `crates/core/src/scene/vector.rs` encodes/decodes
+  the blob, `scene/mod.rs` `emit_vector` clones `Templates::node("VECTOR")`,
+  and `wasm.rs` accepts a `vector` scene element. Verified by unit tests
+  (`tools/dom-convert-test.mjs`, 37 wasm/core tests, e2e) and by decoding the
+  real converter output: one `VECTOR` node with a 228-byte blob. Open: paste
+  a VECTOR payload in Figma Desktop and copy it back; vertex/segment `flag`=0
+  and `normalizedSize` `{0,0}` are still from the single known sample. Details
+  in [VECTOR-NODES.md](VECTOR-NODES.md).
 - **Pseudo-element counters and `content: url()` SVG sprites.** `counter()` /
   `counters()` are not evaluated, and external `<use href="file.svg#id">`
   sprites are not fetched. `outline-style: auto` focus rings are skipped.

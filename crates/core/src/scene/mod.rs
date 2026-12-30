@@ -13,6 +13,9 @@ use crate::Error;
 
 pub mod paste;
 pub mod text;
+pub mod vector;
+
+pub use vector::{Region, Segment, VectorNetwork, Vertex};
 
 // ---------- enums we reference (values read out of schema v110) ----------
 
@@ -44,6 +47,8 @@ pub mod enum_values {
     pub const STROKE_CAP_ROUND: u32 = 1;
     pub const STROKE_CAP_SQUARE: u32 = 2;
     pub const STROKE_JOIN_MITER: u32 = 0;
+    pub const STROKE_JOIN_BEVEL: u32 = 1;
+    pub const STROKE_JOIN_ROUND: u32 = 2;
     pub const STACK_MODE_NONE: u32 = 0;
     pub const COLOR_SPACE_DEFAULT: u32 = 0;
 }
@@ -746,6 +751,27 @@ pub enum Element {
     Frame(Frame),
     Rect(Rect),
     Text(text::TextSpec),
+    Vector(VectorSpec),
+}
+
+/// A `VECTOR` node: an icon path in node-local pixels. `network` supplies
+/// vertices/segments/regions; `size` is the node box the coordinates live in.
+#[derive(Debug, Clone)]
+pub struct VectorSpec {
+    pub name: String,
+    pub size: (f32, f32),
+    pub position: (f32, f32),
+    pub network: VectorNetwork,
+    pub fill: Option<Rgba>,
+    /// Stroke paint; `None` leaves `strokePaints` empty (no stroke).
+    pub stroke: Option<Rgba>,
+    pub stroke_width: f32,
+    pub stroke_align: u32,
+    pub stroke_cap: u32,
+    pub stroke_join: u32,
+    pub miter_limit: f32,
+    pub dash_pattern: Vec<f32>,
+    pub opacity: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -939,7 +965,63 @@ impl Builder {
             Element::Frame(frame) => self.emit_frame(frame, parent, nodes),
             Element::Rect(rect) => self.emit_rect(rect, parent, nodes),
             Element::Text(spec) => self.emit_text(spec, parent, nodes),
+            Element::Vector(spec) => self.emit_vector(spec, parent, nodes),
         }
+    }
+
+    fn emit_vector(
+        &mut self,
+        spec: &VectorSpec,
+        parent: Guid,
+        nodes: &mut Vec<Message>,
+    ) -> Result<Guid, Error> {
+        let blob_index = self.blobs.len();
+        self.blobs.push(spec.network.encode());
+        let guid = self.guid();
+        let mut node = self.templates.node("VECTOR")?;
+        node.set("guid", guid.value());
+        node.set("parentIndex", parent_index(parent));
+        node.set("name", Value::Str(spec.name.clone()));
+        node.set("size", vec2(spec.size.0, spec.size.1));
+        node.set("transform", at(spec.position.0, spec.position.1));
+        node.set(
+            "fillPaints",
+            Value::Array(spec.fill.map(|c| c.to_paint()).into_iter().collect()),
+        );
+        let has_stroke = spec.stroke.is_some() && spec.stroke_width > 0.0;
+        if has_stroke {
+            node.set(
+                "strokePaints",
+                Value::Array(vec![spec.stroke.unwrap().to_paint()]),
+            );
+            node.set("strokeWeight", Value::Float(spec.stroke_width));
+            node.set("strokeAlign", Value::Enum(spec.stroke_align));
+            node.set("strokeCap", Value::Enum(spec.stroke_cap));
+            node.set("strokeJoin", Value::Enum(spec.stroke_join));
+            node.set("miterLimit", Value::Float(spec.miter_limit.max(1.0)));
+            if !spec.dash_pattern.is_empty() {
+                node.set(
+                    "dashPattern",
+                    Value::Array(spec.dash_pattern.iter().map(|d| Value::Float(*d)).collect()),
+                );
+            }
+        } else {
+            node.set("strokePaints", Value::Array(vec![]));
+            node.set("strokeWeight", Value::Float(0.0));
+        }
+        if spec.opacity < 1.0 {
+            node.set("opacity", Value::Float(spec.opacity.clamp(0.0, 1.0)));
+        }
+        node.set(
+            "vectorData",
+            Value::Object(
+                Message::new()
+                    .with("vectorNetworkBlob", Value::Uint(blob_index as u32))
+                    .with("normalizedSize", vec2(0.0, 0.0)),
+            ),
+        );
+        nodes.push(node);
+        Ok(guid)
     }
 
     fn emit_frame(
