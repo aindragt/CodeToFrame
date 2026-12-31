@@ -198,8 +198,9 @@ are picked up.
    - press `Ctrl+Shift+E`, or
    - click the CodeToFrame toolbar icon and click **Capture this page**, or
    - right-click the page and choose **CodeToFrame: capture this page**.
-3. A toast at the bottom of the page confirms the capture, for example
-   `CodeToFrame: 38 elemen, 1 font halaman siap - tekan Ctrl+V di Figma`.
+3. A toast at the bottom of the page confirms the capture — for example
+   `Page copied to clipboard` with `38 elements · 1 page font` and a
+   `Press Ctrl+V in Figma` keycap row. The popup shows the same counts.
 4. Switch to Figma Desktop or `figma.com` in a browser tab, click the canvas and
    press `Ctrl+V`.
 
@@ -212,8 +213,8 @@ are picked up.
   not yet loaded in a virtualised list is not included, and hidden subtrees
   (`display:none`, `visibility:hidden`, `opacity:0`, `sr-only` labels) are
   skipped.
-- 📏 Large pages are capped at 2000 elements and 48 levels deep; the popup shows
-  a **Hasil terpotong** (truncated) warning when the cap is hit. More edge
+- 📏 Large pages are capped at 2000 elements and 48 levels deep; the popup and
+  the toast show a **Capture truncated.** warning when the cap is hit. More edge
   cases are in [Known limitations](#-known-limitations).
 
 ## 🚧 Known limitations
@@ -295,6 +296,7 @@ Install the release zip unpacked as described in [Installation](#-installation).
 npm run build      # build wasm into extension/codeframe_core.wasm
 npm test           # wasm-feature and workspace Rust tests + DOM converter checks
 npm run test:e2e   # load extension/ unpacked in a real Chrome, exercise shortcut + popup
+npm run screenshots:popup  # rebuild the popup and toast proof images in docs/assets
 ```
 
 `npm test` runs the `wasm` feature unit tests, the workspace Rust tests and

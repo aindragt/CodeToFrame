@@ -931,13 +931,14 @@ async function main() {
 
   const toast = await waitFor(async () => {
     const text = await pageCdp.eval(`(() => {
-      const host = document.querySelector('div[style*="2147483647"]');
-      return host ? host.textContent : "";
+      const host = document.querySelector("codetoframe-toast");
+      const card = host && host.shadowRoot && host.shadowRoot.querySelector(".card");
+      return card ? card.textContent : "";
     })()`);
     return text || null;
   }, "capture toast on page", 40, 250);
-  console.log("toast (shortcut):", toast);
-  if (!/elemen.*siap/.test(toast) || !/font halaman/.test(toast)) {
+  console.log("toast (shortcut):", toast.replace(/\s+/g, " ").trim());
+  if (!/Page copied to clipboard/.test(toast) || !/elements?\b/.test(toast) || !/page font/.test(toast) || !/Ctrl\+V/.test(toast)) {
     throw new Error("shortcut capture failed: " + toast);
   }
 
@@ -961,7 +962,7 @@ async function main() {
   for (let i = 0; i < 30; i++) {
     const done = await popCdp.eval(`(() => {
       const el = document.getElementById("status");
-      return !!(el && el.textContent && !el.textContent.includes("mengambil"));
+      return !!(el && el.dataset.state && el.dataset.state !== "busy");
     })()`);
     if (done) break;
     await popCdp.eval(`document.getElementById("capture").click()`);
@@ -971,8 +972,8 @@ async function main() {
   const statusText = await waitFor(async () => {
     const s = await popCdp.eval(`(() => {
       const el = document.getElementById("status");
-      if (!el || el.textContent.includes("mengambil")) return "";
-      return JSON.stringify({ text: el.textContent, bad: el.classList.contains("bad") });
+      if (!el || !el.dataset.state || el.dataset.state === "busy") return "";
+      return JSON.stringify({ text: el.textContent, state: el.dataset.state, bad: el.classList.contains("bad") });
     })()`);
     return s ? JSON.parse(s) : null;
   }, "popup status result", 40, 250);

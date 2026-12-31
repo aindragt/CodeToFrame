@@ -1,12 +1,13 @@
 {
   "name": "codetoframe",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "description": "Copy a real webpage and paste it straight onto a Figma canvas.",
   "scripts": {
     "build": "node tools/build-extension.mjs",
     "test": "cargo test -p codeframe-core --lib --features wasm,no-zstd && cargo test --workspace && node tools/dom-convert-test.mjs",
-    "test:e2e": "node tools/extension-manifest-e2e.mjs"
+    "test:e2e": "node tools/extension-manifest-e2e.mjs",
+    "screenshots:popup": "node tools/popup-screenshots.mjs"
   },
   "license": "MIT",
   "type": "commonjs",

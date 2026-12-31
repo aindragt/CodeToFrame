@@ -9,27 +9,24 @@ const idle = document.getElementById("idle");
 const versionEl = document.getElementById("version");
 
 const LABEL_IDLE = "Capture this page";
-const LABEL_BUSY = "Mengambil halaman…";
+const LABEL_BUSY = "Capturing…";
 
-// Ikon SVG statis (warna brand, bukan emoji): lingkaran hijau + centang,
-// lingkaran merah + tanda seru, kotak amber + tanda seru.
+// Glyph ikon memakai currentColor; warna tile diatur lewat CSS (.icon-ok,
+// .icon-bad, .icon-warn) supaya ikut tema terang/gelap.
 const ICONS = {
   ok:
-    '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true">' +
-    '<circle cx="8" cy="8" r="8" fill="#1e6f50"/>' +
-    '<path d="M4.6 8.4l2.2 2.2 4.6-4.9" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<svg viewBox="0 0 16 16" aria-hidden="true">' +
+    '<path d="M3.8 8.6l2.7 2.7 5.7-6.3" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>' +
     "</svg>",
   bad:
-    '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true">' +
-    '<circle cx="8" cy="8" r="8" fill="#b3261e"/>' +
-    '<path d="M8 4.2v4.4" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round"/>' +
-    '<circle cx="8" cy="11.5" r="1.05" fill="#ffffff"/>' +
+    '<svg viewBox="0 0 16 16" aria-hidden="true">' +
+    '<path d="M8 4.2v4.6" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>' +
+    '<circle cx="8" cy="11.7" r="1.15" fill="currentColor"/>' +
     "</svg>",
   warn:
-    '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true">' +
-    '<rect width="16" height="16" rx="4" fill="#f0a63a"/>' +
-    '<path d="M8 4.2v4.6" fill="none" stroke="#16181d" stroke-width="1.8" stroke-linecap="round"/>' +
-    '<circle cx="8" cy="11.6" r="1.05" fill="#16181d"/>' +
+    '<svg viewBox="0 0 16 16" aria-hidden="true">' +
+    '<path d="M8 4.2v4.6" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>' +
+    '<circle cx="8" cy="11.7" r="1.15" fill="currentColor"/>' +
     "</svg>",
 };
 
@@ -38,7 +35,7 @@ try {
   const manifest = chrome.runtime.getManifest();
   if (manifest.version) {
     versionEl.textContent = `v${manifest.version}`;
-    versionEl.title = `Versi ${manifest.version}`;
+    versionEl.title = `Version ${manifest.version}`;
   }
 } catch {
   // Biarkan fallback statis.
@@ -52,7 +49,7 @@ function el(tag, className, text) {
 }
 
 function iconEl(kind) {
-  const span = el("span", "icon");
+  const span = el("span", `icon icon-${kind}`);
   span.innerHTML = ICONS[kind];
   return span;
 }
@@ -69,32 +66,41 @@ function keys(...names) {
 
 function stopBusy() {
   button.disabled = false;
+  button.classList.remove("is-busy");
   button.removeAttribute("aria-busy");
   buttonLabel.textContent = LABEL_IDLE;
 }
 
 /** Kosongkan panel status lalu siapkan kelasnya ("is-busy", "is-ok", "bad"). */
-function openStatus(kind) {
+function openStatus(kind, state) {
   idle.hidden = true;
   status.hidden = false;
   status.className = kind ? `panel ${kind}` : "panel";
-  status.setAttribute("role", kind === "bad" ? "alert" : "status");
+  status.dataset.state = state;
+  status.setAttribute("role", state === "error" ? "alert" : "status");
   status.replaceChildren();
 }
 
 function showBusy() {
-  openStatus("is-busy");
+  openStatus("is-busy", "busy");
   button.disabled = true;
+  button.classList.add("is-busy");
   button.setAttribute("aria-busy", "true");
   buttonLabel.textContent = LABEL_BUSY;
 
-  const spinner = el("span", "spinner");
-  spinner.setAttribute("aria-hidden", "true");
+  const pixels = el("span", "pixels");
+  pixels.setAttribute("aria-hidden", "true");
+  for (let i = 0; i < 4; i++) pixels.append(el("i"));
+
   const head = el("div", "panel-head");
-  head.append(spinner, el("span", "panel-title", "Sedang mengambil halaman…"));
+  head.append(pixels, el("span", "panel-title", "Capturing page…"));
   status.append(
     head,
-    el("p", "panel-body", "Tunggu sebentar, hasilnya segera masuk clipboard.")
+    el(
+      "p",
+      "panel-body",
+      "Laying out text and encoding the Figma layers. The result lands in your clipboard."
+    )
   );
 }
 
@@ -105,21 +111,21 @@ function stat(value, unit) {
 }
 
 function showSuccess(result) {
-  openStatus("is-ok");
+  openStatus("is-ok", "ok");
   stopBusy();
 
   const head = el("div", "panel-head");
-  head.append(iconEl("ok"), el("span", "panel-title", "Halaman siap di clipboard"));
+  head.append(iconEl("ok"), el("span", "panel-title", "Page copied to clipboard"));
 
   const stats = el("div", "stats");
   stats.append(
-    stat(result.elements, "elemen"),
-    stat(result.text, "teks"),
-    stat(result.rects, "kotak")
+    stat(result.elements, "elements"),
+    stat(result.text, "text layers"),
+    stat(result.rects, "boxes")
   );
 
   const next = el("p", "panel-next");
-  next.append("Sekarang buka Figma dan tekan ", keys("Ctrl", "V"), ".");
+  next.append("Open Figma and press ", keys("Ctrl", "V"), ".");
 
   status.append(head, stats, next);
 
@@ -127,8 +133,8 @@ function showSuccess(result) {
     const warn = el("div", "warn");
     const text = el("p", "warn-text");
     text.append(
-      el("strong", null, "Hasil terpotong."),
-      " Halaman melewati batas 2000 elemen atau 48 level, jadi sebagian isi mungkin tidak ikut."
+      el("strong", null, "Capture truncated."),
+      " The page exceeds 2000 elements or 48 levels deep, so some content was left out."
     );
     warn.append(iconEl("warn"), text);
     status.append(warn);
@@ -138,34 +144,34 @@ function showSuccess(result) {
 /** Ubah error mentah dari background/content script jadi judul + saran. */
 function describeError(raw) {
   const text = String(raw ?? "").trim();
-  if (/tidak bisa diakses|chrome:\/\/|web ?store/i.test(text)) {
+  if (/can't be accessed|cannot access|chrome:\/\/|web ?store|bisa diakses|tidak bisa/i.test(text)) {
     return {
-      title: "Halaman ini tidak didukung",
+      title: "This page can't be captured",
       body:
-        "Halaman internal Chrome (chrome://, Web Store) tidak bisa diambil. " +
-        "Buka halaman web biasa, lalu coba lagi.",
+        "Chrome doesn't let extensions run on internal pages like chrome:// or the Web Store. " +
+        "Switch to a normal web page, then try again.",
     };
   }
-  if (/tidak ada tab aktif/i.test(text)) {
+  if (/no active tab|tidak ada tab aktif/i.test(text)) {
     return {
-      title: "Tidak ada tab aktif",
-      body: "Buka halaman web di jendela ini, lalu coba lagi.",
+      title: "No active tab",
+      body: "Open a web page in this window, then try again.",
     };
   }
-  if (/tidak ada balasan/i.test(text)) {
+  if (/didn't respond|no reply|tidak ada balasan/i.test(text)) {
     return {
-      title: "Halaman tidak menjawab",
-      body: "Muat ulang halaman ini, lalu coba lagi.",
+      title: "The page didn't respond",
+      body: "Reload the page, then try again.",
     };
   }
   return {
-    title: "Gagal mengambil halaman",
-    body: text || "Terjadi kesalahan saat mengambil halaman. Coba lagi.",
+    title: "Capture failed",
+    body: text || "Something went wrong while capturing this page. Try again.",
   };
 }
 
 function showError(raw) {
-  openStatus("bad");
+  openStatus("bad", "error");
   stopBusy();
 
   const { title, body } = describeError(raw);
@@ -184,7 +190,7 @@ button.addEventListener("click", async () => {
     });
 
     if (!response) {
-      showError("tidak ada balasan dari halaman");
+      showError("no reply from the page");
       return;
     }
     if (!response.ok) {

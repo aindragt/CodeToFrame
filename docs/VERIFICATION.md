@@ -25,7 +25,7 @@ in Figma in the browser (`figma.com`); see
 | Capture completeness (v0.4.0): inline `<svg>` icons rasterised at 4x (computed styles, `currentColor`, `<use>` symbols, `url(#id)` gradients), `::before`/`::after` text and boxes, mixed-colour / `double` / `outline` border bars, `<br>` and `pre` text, 2000-element / 48-level limits | proven in Chrome 159 (unit cases in `tools/dom-convert-test.mjs`; pixels sampled from the rasterised PNGs for `currentColor`, `<use>` and gradient fills) and on the live GitHub page (202 -> 1015 `nodeChanges` on the first run, 1112 on the re-run, 72/576 -> 563/576 and 623/636 visible text tokens, paste + copy-back 1013/1013 and 1110/1110 identical; see [Real site](#real-site-githubcomaindragtcodetoframe)) |
 | Vector nodes (v0.5.0): a simple inline `<svg>` (solid fill/stroke paths, rects, circles, ellipses, lines, polygons, polylines, translated `<g>`) becomes editable `VECTOR` node(s) with a `vectorNetworkBlob`; everything else stays a 4x raster image fill | proven in Figma Desktop, measured (fixture with 11 inline SVGs -> 25 layers: 12 `FRAME`, 1 `TEXT`, 10 `VECTOR`, 2 `ROUNDED_RECTANGLE` fallbacks; paste into a new scratch file + copy-back 25/25 identical, all 10 network blobs byte-identical incl. the two-loop even-odd hole; v0.5.1 fixes loop closure across a rounding boundary and adds a JS mirror of `validate()`; live `github.com/aindragt/CodeToFrame` re-capture: 53 `VECTOR` nodes from 50 visible simple SVGs (3 icons with two shapes), 3 raster SVG fallbacks, 14 `IMAGE` fills, 1257/1257 layers identical in the clipboard copy-back, 53/53 `VECTOR` blobs byte-identical; see [Vector nodes](#vector-nodes-v050) and [Vector nodes on the live GitHub page](#vector-nodes-on-the-live-github-page-v051)) |
 | Viewport frame with prototype scrolling (v0.6.0): whole-page capture framed at the browser viewport, overflow as `scrollDirection` + Clip content, `position: fixed` as Figma fixed children, `position: sticky` flagged, distinct sibling order keys | proven in Figma Desktop, measured (dashboard fixture 1247 x 704, scroll height 1217: root frame `scrollDirection` `VERTICAL`, `frameMaskDisabled` false, 3 fixed children plus a sticky sub-heading; paste + copy-back kept the scroll direction, the three `FIXED_WHEN_CHILD_OF_SCROLLING_FRAME` children and `STICKY_SCROLLS`, positions exactly as sent; Layers panel shows FIXED / SCROLLS sections; Present scrolls the content while sidebar, top bar and floating button stay fixed; live `github.com/aindragt/CodeToFrame`: 1234 layers, root frame 1249 x 805 scroll `VERTICAL`, sticky box preserved in copy-back; horizontal / both-axis scrolling covered by converter tests and payload assertions only; see [Viewport frame, scrolling, fixed and sticky](#viewport-frame-scrolling-fixed-and-sticky-v060)) |
-| Extension popup UI: idle, capturing, success, truncated and error states, light and dark, 360 px and 320 px | fixed in v0.3.3, copy updated in v0.4.0; driven in Chrome 159 with the unpacked extension (real fixture captures `19 elemen / 11 teks / 2 kotak`; a page with 2150 extra tiles shows `2002 / 4 / 1995` plus the amber `Hasil terpotong. Halaman melewati batas 2000 elemen atau 48 level` block; the popup's own tab triggers the unsupported-page error; every visible text node measured >= 4.5 : 1 in both themes, min 5.10 : 1 light / 4.81 : 1 dark hover; no horizontal overflow at 320 px; `npm run test:e2e` still passes through the real popup button). See [Popup UI](#popup-ui) |
+| Extension popup UI and capture toast (redesigned in v0.7.0): idle, capturing, copied, truncated and error states, light and dark, 360 px and 320 px | fixed in v0.3.3, copy updated in v0.4.0, redesigned and translated to English in v0.7.0; driven in Chrome 159 with the unpacked extension (`tools/popup-screenshots.mjs`: real fixture captures `7 elements / 4 text layers / 2 boxes`; a page with 2150 extra tiles shows `2001 / 2 / 1998` plus the amber `Capture truncated. The page exceeds 2000 elements or 48 levels deep, so some content was left out.` block; the popup's own tab triggers `This page can't be captured`; every visible text node measured >= 4.5 : 1 in both themes, min 5.26 : 1 light / 6.95 : 1 dark; no horizontal overflow at 320 px; Shadow DOM toast read through `codetoframe-toast` -> `shadowRoot`; `npm run test:e2e` passes through the real popup button and waits on `#status[data-state]`). See [Popup UI](#popup-ui) |
 | Kerning from `GPOS` (`kern` feature: PairPos formats 1 and 2, extension lookups) and the legacy `kern` table (format 0) | proven in Figma, measured (bundled Inter pairs match Chrome/HarfBuzz exactly; `AVATAR To` glyph x 0/49.727/99.453/147.852/192.695/247.891/321.875/367.266; Figma ink width 510 vs Chrome 511 px, unkerned 549; see `STATUS-PASTE.md`) |
 | Bundled Inter weights: Regular, Medium, SemiBold, Bold | proven |
 | Labels inside styled spans/buttons (badges, pills) | proven |
@@ -455,40 +455,76 @@ settings.
 
 ## Popup UI
 
-`extension/popup.html`, `extension/popup.css` and `extension/popup.js` were
-driven in Chrome 159 (Windows) with the unpacked extension loaded from
-`extension/`, the popup page opened as a tab and the active-tab grant supplied
-by the real `Ctrl+Shift+E` shortcut (the same path as
-`tools/extension-manifest-e2e.mjs`). Screenshots are `docs/assets/popup.png`
-(light success), `docs/assets/popup-dark.png` (dark success) and
-`docs/assets/popup-states.png` (idle / success / error in both themes), all
-360 px wide at 2x.
+In v0.7.0 `extension/popup.html`, `extension/popup.css` and `extension/popup.js`
+were redesigned and translated to English, the capture toast in
+`extension/content.js` became a Shadow DOM card, and the background/content
+error strings are English too (`no active tab`, `this page can't be accessed by
+the extension (chrome:// or the Web Store)`, `Clipboard was blocked: click the
+page once, then run the capture again`). All of it was driven in Chrome 159
+(Windows) with the unpacked extension loaded from `extension/` by
+`tools/popup-screenshots.mjs` (`npm run screenshots:popup`): the popup page is
+opened as a tab, the fixture capture runs through the real `Ctrl+Shift+E`
+shortcut (the same path as `tools/extension-manifest-e2e.mjs`) and then through
+the popup button. Screenshots, all 2x: `docs/assets/popup.png` (light, copied
+state), `docs/assets/popup-dark.png` (dark, copied state),
+`docs/assets/popup-states.png` (idle / capturing / copied / truncated / error
+in light and dark, 360 px wide) and `docs/assets/toast.png` /
+`docs/assets/toast-dark.png` (the in-page toast over the fixture page, light
+and dark card).
 
+- **Design.** Paper (`#f2eee3`) or pine ink (`#0b120f`) ground under a deep
+  ink masthead with the app icon, name, tagline and the version read from
+  `manifest.json`; a brand-green capture button dressed as a selection frame
+  (four corner brackets that step in on hover/focus, an amber pixel pip and a
+  scan bar while capturing); panels for the five states; "How it works" with
+  three numbered steps and `<kbd>` keycaps; footer with "Works in Figma Desktop
+  and figma.com", the "Made by Indra Pramudya" credit linking to
+  `https://github.com/aindragt` and a GitHub link. Tokens and every measured
+  pair are in `docs/brand/README.md` (UI tokens).
 - **States, from real captures.** A local fixture page captured through the
-  popup button returned `19 elemen / 11 teks / 2 kotak` and rendered the green
-  success panel with the three-column count strip and "Sekarang buka Figma dan
-  tekan Ctrl+V."; a page with 2150 extra tiles hit the cap (`2002 elemen / 4
-  teks / 1995 kotak`) and added the amber `Hasil terpotong. Halaman melewati
-  batas 2000 elemen atau 48 level` block. Clicking the button
-  while the popup's own tab was active produced the unsupported-page error
-  (`Halaman ini tidak didukung`, `#status` carries `.bad`, body explains
-  `chrome://` and Web Store). The capturing state was held open with a pending
-  `chrome.runtime.sendMessage`: button disabled, label `Mengambil halaman…`,
-  spinner and `Sedang mengambil halaman…`.
-- **Contrast.** Every visible text node in every state (23-34 nodes per
-  screenshot, 16 state/theme/width combinations) was compared with its nearest
-  opaque background: 0 nodes below 4.5 : 1. Lowest in light: 5.10 : 1 (step
-  number `#5b6577` on `#eceff3`); lowest in dark: 4.81 : 1 (hovered primary
-  button, `#ffffff` on `#23815d`). Token pairs are in `docs/brand/README.md`
-  (Popup UI tokens).
+  shortcut and the popup button returned `7 elements / 4 text layers / 2 boxes`
+  and rendered the green success panel with the three-column count strip and
+  `Open Figma and press Ctrl+V.`; a page with 2150 extra tiles hit the cap
+  (`2001 elements / 2 text layers / 1998 boxes`) and added the amber
+  `Capture truncated. The page exceeds 2000 elements or 48 levels deep, so some
+  content was left out.` block. Clicking the button while the popup's own tab
+  was active produced the error panel `This page can't be captured` (`#status`
+  carries `.bad`, `data-state="error"`; body explains `chrome://` and the Web
+  Store). The capturing state was held open with a pending
+  `chrome.runtime.sendMessage`: button disabled, label `Capturing…`, four
+  blinking pixels and the title `Capturing page…`. `#status` also carries
+  `data-state="busy" | "ok" | "error"`, which is what the e2e test waits on.
+- **Toast.** The success toast read through the host's open shadow root:
+  `Page copied to clipboard` · `CodeToFrame` · `7 elements · 1 page font` ·
+  `Press Ctrl+V in Figma` (the check tile, keycaps and the draining progress
+  bar are rendered; see `docs/assets/toast.png` and `toast-dark.png`).
+  The truncated toast reads `Page copied — capture truncated` ·
+  `2001 elements · the page exceeds 2000 elements or 48 levels`. The e2e test
+  sees the same card on its own fixture: `Page copied to clipboard` ·
+  `CodeToFrame` · `38 elements · 1 page font` · `Press Ctrl+V in Figma`.
+  Toast text pairs: light title 16.99 : 1, detail/label 5.83 : 1; dark title
+  15.66 : 1, detail/label 7.50 : 1; tiles 6.10-12.11 : 1.
+- **Contrast.** Every visible text node in every popup state (24-35 nodes per
+  screenshot, 12 state/theme/width combinations) was compared with its nearest
+  opaque background: 0 nodes below 4.5 : 1. Lowest in light: 5.26 : 1 (the
+  `GitHub` link, `#1e6f50` on `#f2eee3`); lowest in dark: 6.95 : 1 (`+`
+  between keycaps, `#9aada0` on the success panel `#0e231a`). Token pairs are
+  in `docs/brand/README.md` (UI tokens).
 - **Widths.** 360 px is the fixed popup width; below that the body switches to
   `width: 100vw`. At 320 px one step line wraps, and `scrollWidth` equals
   `innerWidth` in every state and theme.
+- **Motion.** The toast rises in over 0.24 s and leaves with a 0.16 s fade; the
+  button scan bar, pip blink and panel pixels stop, and transitions are removed,
+  under `prefers-reduced-motion: reduce`.
 - **E2E contract.** `#capture` with the label `Capture this page` and the
   `capture-request` message are unchanged. The idle message is a separate
-  `#idle` panel, so `#status` stays empty until a click; the busy text contains
-  `mengambil` and the success text contains `Ctrl+V` without `.bad`, which is
-  what `tools/extension-manifest-e2e.mjs` waits for.
+  `#idle` panel, so `#status` stays empty until a click; `tools/extension-manifest-e2e.mjs`
+  now waits on `#status[data-state]` (not `"busy"`), requires the success text
+  to contain `Ctrl+V` without `.bad`, and reads the page toast via
+  `codetoframe-toast` -> `shadowRoot.querySelector(".card").textContent`
+  (`Page copied to clipboard`, an element count, `page font`, `Ctrl+V`).
+  `npm run test:e2e` passes on the fixture (viewport 1021 x 703,
+  `scrollDirection: VERTICAL`, 50 `nodeChanges`, popup state `ok`).
 
 ## Measured, not guessed
 

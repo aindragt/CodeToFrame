@@ -1,83 +1,107 @@
-/* CodeToFrame popup - brand palette only (#1e6f50, #f0a63a, #d9730d, neutrals),
-   flat colours, 8 px radius, no gradients or glows. Every text/background pair
-   below is >= 4.5 : 1 in both light and dark (verified with the contrast table
-   in docs/brand/README.md). */
+/* CodeToFrame popup - paper, ink and signal.
+   Masthead: deep ink band with the logo, name and version. Stage: warm paper
+   (light) or pine ink (dark). Signal green carries the capture action and
+   success; an amber pixel pip and the selection-frame corners echo the logo's
+   cursor; readouts (version, counts, keycaps) use the system mono stack.
+   Every text/background pair is >= 4.5 : 1 in both themes (table in
+   docs/brand/README.md). */
 
 :root {
   color-scheme: light dark;
 
-  --bg: #ffffff;
-  --surface: #f6f7f9;
-  --surface-2: #eceff3;
-  --card-bg: #ffffff;
-  --line: #dfe3ea;
-  --line-strong: #c3cad6;
-  --ink: #16181d;
-  --muted: #5b6577;
+  --paper: #f2eee3;
+  --card: #fbf8f1;
+  --surface-2: #e8e1d1;
+  --ink: #121812;
+  --muted: #59645b;
+  --line: #d8d1c0;
+  --line-strong: #b5ac96;
 
-  --primary: #1e6f50;
-  --primary-hover: #17573f;
-  --on-primary: #ffffff;
+  --masthead-bg: #0f1611;
+  --masthead-ink: #f4f1e6;
+  --masthead-muted: #b3c0b5;
+
+  --signal: #1e6f50;
+  --signal-hover: #17593f;
+  --on-signal: #ffffff;
+  --pip: #f0a63a;
+  --cursor: #d9730d;
+
+  --bracket: #121812;
   --link: #1e6f50;
-  --focus: #1e6f50;
+  --focus: #121812;
 
-  --kbd-bg: #ffffff;
-  --kbd-line: #8f9aab;
+  --kbd-bg: #fbf8f1;
+  --kbd-line: #8d8877;
 
-  --ok-bg: #edf6f1;
-  --ok-line: #bcdccb;
-  --ok-title: #17573f;
+  --ok-bg: #e6f0e8;
+  --ok-line: #a3cab5;
+  --ok-title: #145038;
+  --ok-tile: #1e6f50;
+  --ok-tile-ink: #ffffff;
 
-  --warn-bg: #fdf3e2;
-  --warn-line: #e9c17b;
+  --warn-bg: #fbeed5;
+  --warn-line: #e2b96e;
   --warn-bar: #d9730d;
-  --amber: #f0a63a;
+  --warn-tile: #f0a63a;
+  --warn-tile-ink: #1c1203;
 
-  --bad-bg: #fdf1ef;
-  --bad-line: #efc3bd;
-  --bad-title: #8f1d16;
-  --bad-text: #b3261e;
+  --bad-bg: #f8e6e2;
+  --bad-line: #e0aca3;
+  --bad-title: #861a12;
+  --bad-text: #8d2b20;
+  --bad-tile: #b3261e;
+  --bad-tile-ink: #ffffff;
 
-  --spinner-track: #c3cad6;
-  --spinner-head: #1e6f50;
+  --mono: ui-monospace, "Cascadia Mono", "Segoe UI Mono", Consolas,
+    "Liberation Mono", monospace;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0d1117;
-    --surface: #151c25;
-    --surface-2: #1e2836;
-    --card-bg: #0d1117;
-    --line: #273240;
-    --line-strong: #3b4a5d;
-    --ink: #e6edf3;
-    --muted: #9aa8ba;
+    --paper: #0b120f;
+    --card: #101a15;
+    --surface-2: #16241d;
+    --ink: #edf2ea;
+    --muted: #9aada0;
+    --line: #22342b;
+    --line-strong: #3a5144;
 
-    --primary: #1e6f50;
-    --primary-hover: #23815d;
-    --on-primary: #ffffff;
-    --link: #5fc79a;
+    --masthead-bg: #060b08;
+    --masthead-ink: #f4f1e6;
+    --masthead-muted: #9aada0;
+
+    --signal: #7fe3b8;
+    --signal-hover: #9aedc9;
+    --on-signal: #06150f;
+    --pip: #0c2a1d;
+    --cursor: #f0a63a;
+
+    --bracket: #f0a63a;
+    --link: #7fe3b8;
     --focus: #f0a63a;
 
-    --kbd-bg: #101720;
-    --kbd-line: #4a5a70;
+    --kbd-bg: #101a15;
+    --kbd-line: #4a5f52;
 
-    --ok-bg: #10231b;
+    --ok-bg: #0e231a;
     --ok-line: #1f5a43;
-    --ok-title: #74d6a9;
+    --ok-title: #8ee7c0;
+    --ok-tile: #7fe3b8;
+    --ok-tile-ink: #06150f;
 
-    --warn-bg: #2a1f0f;
+    --warn-bg: #2a1e0d;
     --warn-line: #5c4316;
-    --warn-bar: #d9730d;
-    --amber: #f0a63a;
+    --warn-bar: #f0a63a;
+    --warn-tile: #f0a63a;
+    --warn-tile-ink: #1c1203;
 
-    --bad-bg: #2a1514;
-    --bad-line: #6e2a25;
+    --bad-bg: #2a1412;
+    --bad-line: #6b2b25;
     --bad-title: #ffb4ab;
     --bad-text: #ff9c91;
-
-    --spinner-track: #3b4a5d;
-    --spinner-head: #5fc79a;
+    --bad-tile: #ff9c91;
+    --bad-tile-ink: #2a0805;
   }
 }
 
@@ -90,16 +114,16 @@
 }
 
 html {
-  background: var(--bg);
+  background: var(--paper);
 }
 
 body {
   width: 360px;
   margin: 0;
-  padding: 16px;
-  background: var(--bg);
+  background: var(--paper);
   color: var(--ink);
-  font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
 }
 
 /* Narrower than the fixed popup width (e.g. a 320 px viewport): fill it. */
@@ -120,20 +144,23 @@ a {
   font: inherit;
 }
 
-/* ---------- Header ---------- */
+/* ---------- Masthead ---------- */
 
-.top {
+.masthead {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
+  padding: 13px 16px 14px;
+  background: var(--masthead-bg);
+  color: var(--masthead-ink);
 }
 
 .app-icon {
   display: block;
   flex: none;
-  width: 36px;
-  height: 36px;
-  border-radius: 8px;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
 }
 
 .titles {
@@ -150,78 +177,205 @@ a {
 }
 
 h1 {
-  font-size: 15px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-  line-height: 1.2;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
 }
 
 .version {
   flex: none;
   padding: 1px 6px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--muted);
-  font-size: 11px;
+  border: 1px solid rgba(244, 241, 230, 0.28);
+  border-radius: 5px;
+  color: var(--masthead-muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
   font-weight: 600;
   line-height: 16px;
+  letter-spacing: 0.01em;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .tagline {
   margin-top: 2px;
-  color: var(--muted);
+  color: var(--masthead-muted);
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.4;
 }
 
-/* ---------- Primary action ---------- */
+/* ---------- Stage ---------- */
 
-#capture {
+.stage {
+  padding: 16px 16px 0;
+}
+
+/* ---------- Capture button (a selection frame) ---------- */
+
+.capture {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 9px;
   width: 100%;
-  height: 38px;
-  margin-top: 14px;
-  padding: 0 14px;
+  height: 52px;
+  padding: 0 16px;
   border: 0;
-  border-radius: 8px;
-  background: var(--primary);
-  color: var(--on-primary);
-  font-size: 13px;
-  font-weight: 600;
+  border-radius: 10px;
+  background: var(--signal);
+  color: var(--on-signal);
+  font-size: 14.5px;
+  font-weight: 700;
+  letter-spacing: -0.005em;
   line-height: 1;
   cursor: pointer;
-  transition: background-color 0.12s ease;
+  transition: background-color 0.14s ease, transform 0.1s ease;
 }
 
-#capture:hover:not(:disabled),
-#capture:active:not(:disabled) {
-  background: var(--primary-hover);
+.capture:hover:not(:disabled) {
+  background: var(--signal-hover);
 }
 
-#capture:disabled {
+.capture:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.capture:disabled {
   cursor: progress;
 }
 
-#capture:focus-visible {
+.capture:focus-visible {
   outline: 2px solid var(--focus);
-  outline-offset: 2px;
+  outline-offset: 6px;
+}
+
+/* Four corner brackets, like the Cursor Frame symbol. They sit 5 px outside
+   the button and snap onto its corners on hover or keyboard focus. */
+.frame-corners i {
+  position: absolute;
+  width: 13px;
+  height: 13px;
+  border: 0 solid var(--bracket);
+  pointer-events: none;
+  transition: transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.frame-corners i:nth-child(1) {
+  top: -5px;
+  left: -5px;
+  border-top-width: 2.5px;
+  border-left-width: 2.5px;
+}
+
+.frame-corners i:nth-child(2) {
+  top: -5px;
+  right: -5px;
+  border-top-width: 2.5px;
+  border-right-width: 2.5px;
+}
+
+.frame-corners i:nth-child(3) {
+  bottom: -5px;
+  left: -5px;
+  border-bottom-width: 2.5px;
+  border-left-width: 2.5px;
+}
+
+.frame-corners i:nth-child(4) {
+  bottom: -5px;
+  right: -5px;
+  border-bottom-width: 2.5px;
+  border-right-width: 2.5px;
+}
+
+.capture:hover:not(:disabled) .frame-corners i:nth-child(1),
+.capture:focus-visible .frame-corners i:nth-child(1) {
+  transform: translate(6px, 6px);
+}
+
+.capture:hover:not(:disabled) .frame-corners i:nth-child(2),
+.capture:focus-visible .frame-corners i:nth-child(2) {
+  transform: translate(-6px, 6px);
+}
+
+.capture:hover:not(:disabled) .frame-corners i:nth-child(3),
+.capture:focus-visible .frame-corners i:nth-child(3) {
+  transform: translate(6px, -6px);
+}
+
+.capture:hover:not(:disabled) .frame-corners i:nth-child(4),
+.capture:focus-visible .frame-corners i:nth-child(4) {
+  transform: translate(-6px, -6px);
+}
+
+/* One amber pixel before the label, the logo's cursor in miniature. */
+.pip {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 1px;
+  background: var(--pip);
+}
+
+.capture.is-busy .pip {
+  animation: pip-blink 0.9s steps(2, jump-none) infinite;
+}
+
+@keyframes pip-blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+/* Scan bar inside the button while capturing. */
+.scan {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.scan::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -64px;
+  width: 64px;
+  background: color-mix(in srgb, var(--on-signal) 16%, transparent);
+}
+
+.capture.is-busy .scan::before {
+  animation: scan 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes scan {
+  to {
+    transform: translateX(460px);
+  }
 }
 
 /* ---------- State panels ---------- */
 
 .panel {
-  margin-top: 10px;
-  padding: 10px 12px;
+  margin-top: 12px;
+  padding: 11px 12px;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
+  border-radius: 10px;
+  background: var(--card);
   font-size: 12px;
   line-height: 1.45;
+  animation: panel-in 0.18s ease-out;
+}
+
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
 }
 
 .panel.idle {
@@ -233,65 +387,105 @@ h1 {
 
 .panel.idle strong {
   color: var(--ink);
-  font-weight: 600;
+  font-weight: 650;
 }
 
 .panel-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
 }
 
 .icon {
   display: inline-flex;
   flex: none;
-  width: 16px;
-  height: 16px;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
 }
 
-.ico {
+.icon svg {
   display: block;
-  width: 16px;
-  height: 16px;
+  width: 13px;
+  height: 13px;
+}
+
+.icon-ok {
+  background: var(--ok-tile);
+  color: var(--ok-tile-ink);
+}
+
+.icon-bad {
+  background: var(--bad-tile);
+  color: var(--bad-tile-ink);
+}
+
+.icon-warn {
+  background: var(--warn-tile);
+  color: var(--warn-tile-ink);
 }
 
 .panel-title {
   color: var(--ink);
-  font-size: 12.5px;
-  font-weight: 650;
+  font-size: 13px;
+  font-weight: 700;
   line-height: 1.3;
+  letter-spacing: -0.005em;
 }
 
 .panel-body {
-  margin-top: 3px;
-  padding-left: 23px;
+  margin-top: 4px;
+  padding-left: 26px;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.45;
 }
 
-/* Capturing */
-
-.spinner {
+/* Capturing: four mosaic pixels blink in step. */
+.pixels {
+  display: inline-flex;
   flex: none;
-  width: 16px;
-  height: 16px;
-  border: 2px solid var(--spinner-track);
-  border-top-color: var(--spinner-head);
-  border-radius: 50%;
-  animation: spin 0.7s linear infinite;
+  align-items: center;
+  gap: 3px;
+  width: 18px;
+  height: 18px;
+  justify-content: center;
 }
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
+.pixels i {
+  width: 4px;
+  height: 4px;
+  border-radius: 1px;
+  background: var(--signal);
+  animation: pixel-blink 1s ease-in-out infinite;
+}
+
+.pixels i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.pixels i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+.pixels i:nth-child(4) {
+  animation-delay: 0.45s;
+}
+
+@keyframes pixel-blink {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  30% {
+    opacity: 1;
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .spinner {
-    animation: none;
-  }
+.panel.is-busy {
+  border-color: var(--line-strong);
 }
 
 /* Success */
@@ -308,10 +502,10 @@ h1 {
 .stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin-top: 8px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--card-bg);
+  margin-top: 9px;
+  border: 1px solid var(--ok-line);
+  border-radius: 7px;
+  background: var(--card);
   overflow: hidden;
 }
 
@@ -320,18 +514,20 @@ h1 {
   flex-direction: column;
   align-items: center;
   gap: 1px;
-  padding: 6px 4px 5px;
+  padding: 7px 4px 6px;
 }
 
 .stat + .stat {
-  border-left: 1px solid var(--line);
+  border-left: 1px solid var(--ok-line);
 }
 
 .stat-num {
   color: var(--ink);
-  font-size: 16px;
-  font-weight: 650;
-  line-height: 1.2;
+  font-family: var(--mono);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
   font-variant-numeric: tabular-nums;
 }
 
@@ -342,7 +538,7 @@ h1 {
 }
 
 .panel-next {
-  margin-top: 8px;
+  margin-top: 9px;
   color: var(--ink);
   font-size: 12px;
   line-height: 1.5;
@@ -352,11 +548,11 @@ h1 {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  margin-top: 8px;
+  margin-top: 9px;
   padding: 8px 10px;
   border: 1px solid var(--warn-line);
   border-left: 3px solid var(--warn-bar);
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--warn-bg);
 }
 
@@ -392,14 +588,14 @@ h1 {
 /* ---------- Steps ---------- */
 
 .how {
-  margin-top: 14px;
+  margin-top: 16px;
 }
 
 h2 {
-  margin-bottom: 6px;
-  color: var(--muted);
+  margin-bottom: 8px;
+  color: var(--ink);
   font-size: 12px;
-  font-weight: 650;
+  font-weight: 700;
   line-height: 1.3;
 }
 
@@ -415,7 +611,7 @@ h2 {
 .steps li {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  gap: 9px;
   color: var(--ink);
   font-size: 12.5px;
   line-height: 1.5;
@@ -426,14 +622,16 @@ h2 {
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
-  margin-top: 1px;
-  border-radius: 8px;
-  background: var(--surface-2);
-  color: var(--muted);
+  width: 20px;
+  height: 20px;
+  margin-top: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--ink);
+  font-family: var(--mono);
   font-size: 11px;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
@@ -444,13 +642,13 @@ kbd {
   padding: 0 5px;
   border: 1px solid var(--kbd-line);
   border-bottom-width: 2px;
-  border-radius: 6px;
+  border-radius: 5px;
   background: var(--kbd-bg);
   color: var(--ink);
-  font: inherit;
-  font-size: 11px;
+  font-family: var(--mono);
+  font-size: 10.5px;
   font-weight: 600;
-  line-height: 15px;
+  line-height: 16px;
   text-align: center;
   white-space: nowrap;
 }
@@ -464,17 +662,45 @@ kbd {
 /* ---------- Footer ---------- */
 
 .foot {
+  margin-top: 16px;
+  padding: 11px 16px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.works {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.credits {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 4px 10px;
-  margin-top: 14px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 11.5px;
+  gap: 5px 10px;
+  margin-top: 5px;
+}
+
+.credit {
+  border-radius: 2px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 650;
   line-height: 1.4;
+  text-decoration: none;
+  border-bottom: 2px solid var(--cursor);
+  padding-bottom: 1px;
+}
+
+.credit:hover {
+  color: var(--link);
+}
+
+.credit:focus-visible,
+.link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
 .link {
@@ -483,7 +709,9 @@ kbd {
   gap: 3px;
   border-radius: 4px;
   color: var(--link);
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.4;
   text-decoration: none;
 }
 
@@ -491,13 +719,29 @@ kbd {
   text-decoration: underline;
 }
 
-.link:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-
 .link svg {
   display: block;
   width: 12px;
   height: 12px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .capture,
+  .frame-corners i {
+    transition: none;
+  }
+
+  .panel {
+    animation: none;
+  }
+
+  .capture.is-busy .pip,
+  .capture.is-busy .scan::before,
+  .pixels i {
+    animation: none;
+  }
+
+  .capture.is-busy .scan::before {
+    display: none;
+  }
 }

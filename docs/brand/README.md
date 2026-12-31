@@ -55,33 +55,63 @@ the printer convert with their profile or match a spot colour (Pantone 3415 C
 or 554 C are the nearest neighbours to the brand green — confirm on a proof).
 
 Roles: green carries the name and the frame; amber is reserved for the cursor,
-the **F** and the popup's truncation-warning accent. Keep amber to a small
-share (roughly ≤ 10 %) and do not add other hues.
+the **F** and the popup's truncation-warning accent (plus the pixel pip in the
+capture button). Keep amber to a small share (roughly ≤ 10 %) and do not add
+other hues to the logo. Neutral UI grounds (warm paper in light theme, pine ink
+in dark theme) live in the UI tokens below.
 
-## Popup UI tokens
+## UI tokens - popup and capture toast
 
-`extension/popup.css` uses the palette above plus neutral greys: flat fills,
-8 px radius on the button, panels and pills (6 px on `<kbd>` keycaps, the
-warning block and the inner stats card), no gradients, glows or emoji. The
-header shows the app icon (`icon48.png` at 1x, `icon128.png` at 2x), the name
-and the version read from `manifest.json`; the type is the `system-ui` stack.
-Amber is only a graphic accent here - the `!` badge tile and the 3 px left bar
-of the truncated notice - never text on a light background.
+`extension/popup.css` and the Shadow DOM toast card in `extension/content.js`
+use the template green and amber as signal colours on a paper / ink ground:
+
+- **Light theme:** paper `#f2eee3`, card `#fbf8f1`, ink `#121812`, muted
+  `#59645b`, hairline `#d8d1c0`, strong line `#b5ac96`. The masthead is a deep
+  ink-green band (`#0f1611`, text `#f4f1e6` muted `#b3c0b5`) with the app icon,
+  name, tagline and the version read from `manifest.json`.
+- **Dark theme:** pine ink `#0b120f`, card `#101a15`, ink `#edf2ea`, muted
+  `#9aada0`, hairline `#22342b`, strong line `#3a5144`, masthead `#060b08`.
+- **Signal:** brand green `#1e6f50` (dark theme `#7fe3b8`) is the capture
+  button, the success tile and the toast progress bar. Amber is graphic only:
+  the 6 px pixel pip in the capture button, the selection-frame brackets in dark
+  theme, the 2 px underline under the author credit, and the truncation tile,
+  progress bar and left rule. Deep amber `#d9730d` draws the truncation bar and
+  left rule in light theme.
+- **Type:** `system-ui` for copy; a system mono stack (`ui-monospace`, Cascadia
+  Mono, Consolas) for the version tag, stat numbers, step numbers, keycaps and
+  the toast's `CodeToFrame` label.
+- **Shape:** 10-12 px radii on the button, panels, stats strip and toast, 1 px
+  hairlines, a dashed 1 px border on the idle panel; flat fills, no gradients,
+  glows or emoji. The capture button is framed by four corner brackets (the
+  logo's Cursor Frame) that step in on hover / focus. While capturing, the pip
+  blinks and a scan bar crosses the button, and four pixels blink in the status
+  panel. All motion is off under `prefers-reduced-motion`.
+
+The toast is a card (`codetoframe-toast` host, shadow root, `z-index`
+2147483647) with a status tile (check / `!`), title, `CodeToFrame` mono label,
+detail line, `Ctrl` `+` `V` keycap row, a draining progress bar and a 0.24 s
+rise-in; it auto-dismisses (2.6 s success, 3.6 s truncated, 4.6 s error). It
+follows `prefers-color-scheme` so the card matches Figma's theme.
 
 | Role | Light | Dark | Pair measured | Light | Dark |
 | --- | --- | --- | --- | --- | --- |
-| Body ink | `#16181d` | `#e6edf3` | on page background | 17.76 : 1 | 16.02 : 1 |
-| Muted text | `#5b6577` | `#9aa8ba` | on page background | 5.88 : 1 | 7.83 : 1 |
-| Muted on surface | `#5b6577` on `#f6f7f9` | `#9aa8ba` on `#151c25` | panels, version pill | 5.48 : 1 | 7.09 : 1 |
-| Step numbers | `#5b6577` on `#eceff3` | `#9aa8ba` on `#1e2836` | number chip | 5.10 : 1 | 6.15 : 1 |
-| Primary button | `#ffffff` on `#1e6f50` | same | button (hover `#17573f` / `#23815d`) | 6.10 : 1 (8.50) | 6.10 : 1 (4.81) |
-| Link | `#1e6f50` | `#5fc79a` | on page background | 6.10 : 1 | 9.12 : 1 |
-| Success title | `#17573f` on `#edf6f1` | `#74d6a9` on `#10231b` | success panel | 7.71 : 1 | 9.34 : 1 |
-| Success ink / muted | `#16181d` / `#5b6577` on `#edf6f1` | `#e6edf3` / `#9aa8ba` on `#10231b` | stats card, next step | 16.11 / 5.33 : 1 | 13.90 / 6.79 : 1 |
-| Warning text | `#16181d` on `#fdf3e2` | `#e6edf3` on `#2a1f0f` | truncated block | 16.15 : 1 | 13.66 : 1 |
-| Warning badge | `#16181d` on `#f0a63a` | same | `!` icon tile | 8.64 : 1 | 8.64 : 1 |
-| Error title / body | `#8f1d16` / `#b3261e` on `#fdf1ef` | `#ffb4ab` / `#ff9c91` on `#2a1514` | error panel | 8.07 / 5.92 : 1 | 10.17 / 8.57 : 1 |
-| Keycaps | `#16181d` on `#ffffff` | `#e6edf3` on `#101720` | `<kbd>` | 17.76 : 1 | 15.25 : 1 |
+| Body ink | `#121812` | `#edf2ea` | on paper | 15.55 : 1 | 16.69 : 1 |
+| Ink on card | `#121812` on `#fbf8f1` | `#edf2ea` on `#101a15` | panels, stats strip, stats numbers, keycaps, toast title | 16.99 : 1 | 15.66 : 1 |
+| Muted text | `#59645b` | `#9aada0` | on paper (footer note) | 5.33 : 1 | 8.00 : 1 |
+| Muted on card | `#59645b` on `#fbf8f1` | `#9aada0` on `#101a15` | idle copy, stat labels, toast detail and label | 5.83 : 1 | 7.50 : 1 |
+| Masthead text | `#f4f1e6` / `#b3c0b5` on `#0f1611` | `#f4f1e6` / `#9aada0` on `#060b08` | name and version / tagline | 16.25 / 9.73 : 1 | 17.53 / 8.36 : 1 |
+| Primary button | `#ffffff` on `#1e6f50` | `#06150f` on `#7fe3b8` | button (hover `#17593f` / `#9aedc9`) | 6.10 : 1 (8.28) | 12.11 : 1 (13.67) |
+| Link | `#1e6f50` | `#7fe3b8` | GitHub link on paper | 5.26 : 1 | 12.26 : 1 |
+| Success title | `#145038` on `#e6f0e8` | `#8ee7c0` on `#0e231a` | success panel | 8.05 : 1 | 11.26 : 1 |
+| Success next step | `#121812` on `#e6f0e8` | `#edf2ea` on `#0e231a` | `Open Figma and press Ctrl+V.` | 15.44 : 1 | 14.51 : 1 |
+| Success muted | `#59645b` on `#e6f0e8` / `#fbf8f1` | `#9aada0` on `#0e231a` / `#101a15` | `+` between keys / stat labels | 5.83 : 1 | 6.95 : 1 |
+| Warning text | `#121812` on `#fbeed5` | `#edf2ea` on `#2a1e0d` | truncated block | 15.70 : 1 | 14.33 : 1 |
+| Warning tile | `#1c1203` on `#f0a63a` | same | `!` tile (panel and toast) | 8.99 : 1 | 8.99 : 1 |
+| Error title / body | `#861a12` / `#8d2b20` on `#f8e6e2` | `#ffb4ab` / `#ff9c91` on `#2a1412` | error panel | 8.02 / 6.97 : 1 | 10.25 / 8.63 : 1 |
+| Error tile | `#ffffff` on `#b3261e` | `#2a0805` on `#ff9c91` | `!` tile (panel and toast) | 6.54 : 1 | 9.17 : 1 |
+| OK tile | `#ffffff` on `#1e6f50` | `#06150f` on `#7fe3b8` | check tile (panel and toast) | 6.10 : 1 | 12.11 : 1 |
+| Graphic pip | `#f0a63a` on `#1e6f50` | `#0c2a1d` on `#7fe3b8` | 6 px decorative pip, not text | 2.97 : 1 | 9.95 : 1 |
+| Frame brackets | `#121812` on `#f2eee3` | `#f0a63a` on `#0b120f` | 2.5 px graphic corners, not text | 15.55 : 1 | 9.23 : 1 |
 
 ## Using the logo
 
@@ -109,8 +139,10 @@ of the truncated notice - never text on a light background.
 - **Tagline**: Georgia Italic (Microsoft core font), outlined with fontTools —
   the delivered SVGs contain paths only, not the font. If a fully open-licensed
   tagline is needed, it can be re-cut in an OFL serif italic.
-- **Text outside the logo**: keep the product's existing `system-ui` stack in
-  the extension popup and docs.
+- **Text outside the logo**: `system-ui` for the extension popup, the capture
+  toast and docs, with a system mono stack for short readouts in the popup and
+  toast (version tag, counts, step numbers, keycaps, the toast's
+  `CodeToFrame` label).
 
 ## Checks behind these files
 

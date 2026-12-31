@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="id">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="color-scheme" content="light dark" />
@@ -7,77 +7,92 @@
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
-    <header class="top">
+    <header class="masthead">
       <img
         class="app-icon"
         src="icons/icon48.png"
         srcset="icons/icon48.png 1x, icons/icon128.png 2x"
-        width="36"
-        height="36"
+        width="40"
+        height="40"
         alt=""
       />
       <div class="titles">
         <div class="title-row">
           <h1>CodeToFrame</h1>
-          <span class="version" id="version" title="Versi ekstensi">v0.6.0</span>
+          <span class="version" id="version" title="Extension version">v0.7.0</span>
         </div>
-        <p class="tagline">Halaman ini jadi layer Figma.<br />Tanpa plugin, tanpa akun.</p>
+        <p class="tagline">Copy a page into Figma as editable layers.</p>
       </div>
     </header>
 
-    <button id="capture" type="button">
-      <span class="btn-label">Capture this page</span>
-    </button>
+    <main class="stage">
+      <button id="capture" class="capture" type="button">
+        <span class="frame-corners" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span class="scan" aria-hidden="true"></span>
+        <span class="pip" aria-hidden="true"></span>
+        <span class="btn-label">Capture this page</span>
+      </button>
 
-    <div id="idle" class="panel idle">
-      <p>
-        <strong>Belum ada yang diambil.</strong> Hasilnya langsung masuk clipboard, siap
-        ditempel di Figma.
-      </p>
-    </div>
-    <div id="status" class="panel" role="status" aria-live="polite" hidden></div>
+      <div id="idle" class="panel idle">
+        <p>
+          <strong>Nothing captured yet.</strong> The result goes straight to your
+          clipboard, ready to paste into Figma.
+        </p>
+      </div>
+      <div id="status" class="panel" role="status" aria-live="polite" hidden></div>
 
-    <section class="how" aria-labelledby="how-title">
-      <h2 id="how-title">Cara pakai</h2>
-      <ol class="steps">
-        <li>
-          <span class="step-num" aria-hidden="true">1</span>
-          <p>
-            Tekan <kbd>Ctrl</kbd><span class="plus">+</span><kbd>Shift</kbd
-            ><span class="plus">+</span><kbd>E</kbd> di halaman mana pun.
-          </p>
-        </li>
-        <li>
-          <span class="step-num" aria-hidden="true">2</span>
-          <p>Buka Figma, klik canvas.</p>
-        </li>
-        <li>
-          <span class="step-num" aria-hidden="true">3</span>
-          <p>Tekan <kbd>Ctrl</kbd><span class="plus">+</span><kbd>V</kbd>.</p>
-        </li>
-      </ol>
-    </section>
+      <section class="how" aria-labelledby="how-title">
+        <h2 id="how-title">How it works</h2>
+        <ol class="steps">
+          <li>
+            <span class="step-num" aria-hidden="true">1</span>
+            <p>
+              Open any page and press <kbd>Ctrl</kbd><span class="plus">+</span
+              ><kbd>Shift</kbd><span class="plus">+</span><kbd>E</kbd> — or use the
+              button above.
+            </p>
+          </li>
+          <li>
+            <span class="step-num" aria-hidden="true">2</span>
+            <p>Open Figma and click the canvas.</p>
+          </li>
+          <li>
+            <span class="step-num" aria-hidden="true">3</span>
+            <p>Press <kbd>Ctrl</kbd><span class="plus">+</span><kbd>V</kbd>.</p>
+          </li>
+        </ol>
+      </section>
+    </main>
 
     <footer class="foot">
-      <span>Berfungsi di Figma Desktop dan figma.com.</span>
-      <a
-        class="link"
-        href="https://github.com/aindragt/CodeToFrame"
-        target="_blank"
-        rel="noopener noreferrer"
-      >
-        GitHub
-        <svg viewBox="0 0 14 14" aria-hidden="true">
-          <path
-            d="M4 10 10 4M5 4h5v5"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-      </a>
+      <p class="works">Works in Figma Desktop and figma.com.</p>
+      <div class="credits">
+        <a
+          class="credit"
+          href="https://github.com/aindragt"
+          target="_blank"
+          rel="noopener noreferrer"
+          >Made by Indra Pramudya</a
+        >
+        <a
+          class="link"
+          href="https://github.com/aindragt/CodeToFrame"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          GitHub
+          <svg viewBox="0 0 14 14" aria-hidden="true">
+            <path
+              d="M4 10 10 4M5 4h5v5"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </a>
+      </div>
     </footer>
 
     <script src="popup.js" type="module"></script>

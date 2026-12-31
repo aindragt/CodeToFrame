@@ -5,6 +5,31 @@ which release) when it ships.
 
 ## Done
 
+- **English popup and toast redesign - shipped in v0.7.0 (unreleased).**
+  `extension/popup.html`, `extension/popup.css` and `extension/popup.js` were
+  redesigned and translated to English: paper / pine-ink ground under a deep
+  ink masthead (app icon, name, tagline, manifest version), a brand-green
+  capture button framed by four selection-corner brackets with an amber pixel
+  pip and a scan bar while capturing, idle / capturing / copied / truncated /
+  error panels with a three-column count strip, three numbered steps with
+  `<kbd>` keycaps, and a footer with "Works in Figma Desktop and figma.com",
+  the "Made by Indra Pramudya" credit (`https://github.com/aindrag`) and a
+  GitHub link. The capture toast in `extension/content.js` became a Shadow DOM
+  card (`codetoframe-toast`, `z-index` 2147483647, theme-aware, check / `!`
+  tile, `CodeToFrame` mono label, counts, `Ctrl` `+` `V` keycaps, draining
+  progress bar, 0.24 s rise-in, 2.6 s / 3.6 s / 4.6 s auto-dismiss,
+  `prefers-reduced-motion`); `extension/background.js` error strings are
+  English. Every text node measures >= 4.5 : 1 in both themes (lowest 5.26 : 1
+  light / 6.95 : 1 dark), no horizontal overflow at 320 px. `#capture` with
+  `Capture this page` and the `capture-request` message are unchanged; the e2e
+  test now waits on `#status[data-state]` and reads the toast through its
+  shadow root. `tools/popup-screenshots.mjs` (`npm run screenshots:popup`)
+  rebuilds `docs/assets/popup.png`, `popup-dark.png`, `popup-states.png`,
+  `toast.png` and `toast-dark.png`. Tokens in `docs/brand/README.md` (UI
+  tokens), measurements in
+  [VERIFICATION.md](VERIFICATION.md#popup-ui). Version bumped to 0.7.0 in
+  `extension/manifest.json`, `package.json` / `package-lock.json`, `Cargo.toml`
+  / `Cargo.lock`; tag and release are still pending.
 - **Viewport frame with prototype scrolling, fixed children and sticky -
   shipped in v0.6.0, proven in Figma Desktop.** A whole-page capture is now
   framed at the browser viewport (`documentElement.clientWidth x clientHeight`)

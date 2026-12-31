@@ -35,10 +35,10 @@ async function captureInTab(tabId, options = {}) {
 async function captureActiveTab(options = {}) {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab?.id) {
-    throw new Error("tidak ada tab aktif");
+    throw new Error("no active tab");
   }
   if (isRestricted(tab.url)) {
-    throw new Error("halaman ini tidak bisa diakses extension (chrome:// atau Web Store)");
+    throw new Error("this page can't be accessed by the extension (chrome:// or the Web Store)");
   }
   const response = await captureInTab(tab.id, options);
   return { tab, response };
