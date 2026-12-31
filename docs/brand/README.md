@@ -80,6 +80,10 @@ use the template green and amber as signal colours on a paper / ink ground:
 - **Type:** `system-ui` for copy; a system mono stack (`ui-monospace`, Cascadia
   Mono, Consolas) for the version tag, stat numbers, step numbers, keycaps and
   the toast's `CodeToFrame` label.
+- **Width.** The body is a fixed 360 px wide and carries no viewport-relative
+  width: the toolbar action popup is sized from the content, and a
+  `100vw` media query shrank it to 246 px, where the title collided with the
+  version pill. All states stay under Chrome's 600 px popup height cap.
 - **Shape:** 10-12 px radii on the button, panels, stats strip and toast, 1 px
   hairlines, a dashed 1 px border on the idle panel; flat fills, no gradients,
   glows or emoji. The capture button is framed by four corner brackets (the
@@ -158,10 +162,9 @@ follows `prefers-color-scheme` so the card matches Figma's theme.
 - Contrast: every colour used for lettering is ≥ 3 : 1 on its intended
   background (see the table); the tagline is ≥ 4.9 : 1 on both light and dark.
   In the popup every visible text node in every state (idle, capturing,
-  success, truncated, error) was measured in Chrome 159 at 360 px and 320 px in
-  both themes: 0 nodes below 4.5 : 1, lowest 5.10 : 1 (light) and 4.81 : 1
-  (dark, hovered primary button). See the Popup UI tokens table and
-  `docs/VERIFICATION.md`.
+  success, truncated, error) was measured in Chrome 159 at 360 px in both
+  themes (v0.7.0 redesign): 0 nodes below 4.5 : 1, lowest 5.26 : 1 (light) and
+  6.95 : 1 (dark). See the Popup UI tokens table and `docs/VERIFICATION.md`.
 - Tested sizes: symbol at 16 / 32 / 48 / 64 px (small cut below 64 px, mosaic
   from 64 px up); app icons rendered at 16, 32, 48, 128, 256 and 512 px. The
   app icon is the same geometry at every size: the 16 unit cut

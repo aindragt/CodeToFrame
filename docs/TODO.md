@@ -20,7 +20,12 @@ which release) when it ships.
   progress bar, 0.24 s rise-in, 2.6 s / 3.6 s / 4.6 s auto-dismiss,
   `prefers-reduced-motion`); `extension/background.js` error strings are
   English. Every text node measures >= 4.5 : 1 in both themes (lowest 5.26 : 1
-  light / 6.95 : 1 dark), no horizontal overflow at 320 px. `#capture` with
+  light / 6.95 : 1 dark). The `@media (max-width: 359px) { body { width: 100vw } }`
+  rule was removed: it made Chrome size the real action popup to its content
+  (246 px), where the masthead title overlapped the version pill. The body is a
+  fixed 360 px; the real popup opened with `chrome.action.openPopup()` measures
+  360 px wide with a 121 px gap between title and pill, and every state fits
+  the 600 px action-popup height cap (422-575 px). `#capture` with
   `Capture this page` and the `capture-request` message are unchanged; the e2e
   test now waits on `#status[data-state]` and reads the toast through its
   shadow root. `tools/popup-screenshots.mjs` (`npm run screenshots:popup`)

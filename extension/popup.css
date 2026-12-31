@@ -126,13 +126,6 @@ body {
     "Helvetica Neue", Arial, sans-serif;
 }
 
-/* Narrower than the fixed popup width (e.g. a 320 px viewport): fill it. */
-@media (max-width: 359px) {
-  body {
-    width: 100vw;
-  }
-}
-
 h1,
 h2,
 p {

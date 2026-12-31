@@ -7,7 +7,9 @@
 // States come from real captures of a local fixture (shortcut Ctrl+Shift+E and
 // the popup button); the capturing state is held open with a pending
 // chrome.runtime.sendMessage. Checks contrast (>= 4.5 : 1 for every visible
-// text node) and horizontal overflow at 360 px and 320 px.
+// text node) and horizontal overflow at 360 px; every state must also fit the
+// 600 px height cap of a real Chrome action popup, which is opened through
+// chrome.action.openPopup() and measured (it must be 360 px wide).
 //
 // Usage: node tools/popup-screenshots.mjs [--chromium <path>] [--out <dir>]
 
@@ -180,7 +182,7 @@ function sheetHtml() {
     body { margin: 0; padding: 30px 34px 36px; background: #e9e6dc; color: #121812; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
     table { border-collapse: separate; border-spacing: 0; }
     th { padding: 0 0 12px; font-size: 13px; font-weight: 700; text-align: left; }
-    th.row { width: 64px; vertical-align: middle; padding: 0 14px 0 0; writing-mode: vertical-rl; transform: rotate(180deg); }
+    th.row { width: 56px; vertical-align: middle; padding: 0 14px 24px 0; font-size: 12px; }
     td { padding: 0 22px 24px 0; vertical-align: top; }
     figure { margin: 0; width: 360px; border-radius: 10px; overflow: hidden; border: 1px solid #cdc6b4; box-shadow: 0 2px 4px rgba(15,22,17,.08), 0 14px 30px -10px rgba(15,22,17,.28); background: #fff; }
     figure img { display: block; width: 360px; height: auto; }
@@ -494,7 +496,10 @@ async function main() {
       return s === state ? s : null;
     }, "popup state " + state, 160, 250);
 
-  // 1. Idle (light + dark) and 320 px overflow check.
+  // 1. Idle (light + dark). The body is a fixed 360 px wide, like every action
+  // popup; a narrower tab scrolls horizontally instead of reflowing, because a
+  // viewport-relative width here makes Chrome size the real popup to its
+  // content (246 px) and the masthead collides with itself.
   await browser.send("Target.activateTarget", { targetId: popupTarget.targetId });
   await sleep(300);
   await setScheme(pop, "light");
@@ -503,11 +508,9 @@ async function main() {
   await popupShot("idle", "light");
   results.push(["idle dark 360", await (async () => { await setScheme(pop, "dark"); await setMetrics(pop, 360, 700, 2); return measurePopup(); })()]);
   await popupShot("idle", "dark");
-  await setScheme(pop, "light");
-  await setMetrics(pop, 320, 700, 2);
-  results.push(["idle light 320", await measurePopup()]);
 
   // 2. Error: the popup's own tab is the active tab (chrome-extension://).
+  await setScheme(pop, "light");
   await setMetrics(pop, 360, 700, 2);
   await pop.eval(`document.getElementById("capture").click()`);
   await waitState("error");
@@ -600,8 +603,7 @@ async function main() {
   results.push(["success dark 360", await (async () => { await setScheme(pop, "dark"); return measurePopup(); })()]);
   await popupShot("success", "dark");
   await setScheme(pop, "light");
-  await setMetrics(pop, 320, 700, 2);
-  results.push(["success light 320", await measurePopup()]);
+  await setMetrics(pop, 360, 700, 2);
 
   // 5. Truncated: the big fixture page (2150 tiles) exceeds the 2000-element cap.
   await page.send("Page.navigate", { url: pageUrl + "big" });
@@ -651,15 +653,62 @@ async function main() {
   let worstAll = 99;
   for (const [label, m] of results) {
     console.log(
-      `  ${label.padEnd(20)} nodes=${String(m.count).padStart(2)} min=${String(m.min).padStart(5)} : 1  overflow=${m.overflow}  scrollW=${m.scrollWidth} innerW=${m.innerWidth}  worst=${m.worst ? m.worst.text + " (" + m.worst.color + " on " + m.worst.bg + ")" : "-"}`
+      `  ${label.padEnd(20)} nodes=${String(m.count).padStart(2)} min=${String(m.min).padStart(5)} : 1  height=${String(m.height).padStart(3)}  overflow=${m.overflow}  scrollW=${m.scrollWidth} innerW=${m.innerWidth}  worst=${m.worst ? m.worst.text + " (" + m.worst.color + " on " + m.worst.bg + ")" : "-"}`
     );
     if (m.count > 0) worstAll = Math.min(worstAll, m.min);
     if (m.overflow) throw new Error("horizontal overflow at " + label);
+    if (m.height > 600) throw new Error("popup taller than the 600 px action-popup cap at " + label + ": " + m.height);
     if (m.count > 0 && m.min < 4.5) throw new Error("contrast below 4.5 : 1 at " + label + ": " + m.worst.text);
   }
   console.log("  lowest text contrast:", worstAll, ": 1");
 
-  // 7. States sheet.
+  // 7. Real action popup: chrome.action.openPopup() from the service worker,
+  // then measure the popup document Chrome actually created. Guards the width:
+  // the popup must size to 360 px (not shrink-to-content) and never scroll
+  // sideways.
+  {
+    const swTarget = await waitFor(async () => {
+      const l = await listTargets();
+      return l.find((t) => t.type === "service_worker" && t.url.includes(extId));
+    }, "service worker target");
+    const sw = new Cdp(swTarget.webSocketDebuggerUrl);
+    await sw.send("Runtime.enable");
+    await browser.send("Target.activateTarget", { targetId: pageTarget.id });
+    await sleep(300);
+    const opened = await sw.eval(
+      `chrome.action.openPopup().then(() => "opened").catch((e) => "err: " + e.message)`
+    );
+    if (opened !== "opened") throw new Error("chrome.action.openPopup failed: " + opened);
+    const realInfo = await waitFor(async () => {
+      const l = await listTargets();
+      return l.find((t) => t.url.includes(extId) && t.url.includes("popup.html"));
+    }, "real action popup target");
+    const real = new Cdp(realInfo.webSocketDebuggerUrl);
+    await real.send("Runtime.enable");
+    await real.eval(`new Promise((r) => { if (document.readyState === "complete") r(); else addEventListener("load", r); })`);
+    await real.eval(`document.fonts.ready.then(() => true)`);
+    await sleep(350);
+    const realM = JSON.parse(
+      await real.eval(`JSON.stringify((() => {
+        const de = document.documentElement;
+        const title = document.querySelector(".title-row h1").getBoundingClientRect();
+        const pill = document.getElementById("version").getBoundingClientRect();
+        return { iw: innerWidth, ih: innerHeight, sw: de.scrollWidth, sh: de.scrollHeight,
+          gap: Math.round(pill.left - title.right), titleRight: Math.round(title.right), pillLeft: Math.round(pill.left) };
+      })())`)
+    );
+    console.log(`\naction popup   : ${realM.iw} x ${realM.ih}  scrollW=${realM.sw} scrollH=${realM.sh}  masthead gap=${realM.gap}px`);
+    if (realM.iw !== 360 || realM.sw > realM.iw) {
+      throw new Error("real action popup is not 360 px wide: " + JSON.stringify(realM));
+    }
+    if (realM.gap < 4) throw new Error("masthead title touches the version pill: " + JSON.stringify(realM));
+    real.close();
+    sw.close();
+    await browser.send("Target.closeTarget", { targetId: realInfo.id }).catch(() => {});
+    await sleep(400);
+  }
+
+  // 8. States sheet.
   const sheetTarget = await browser.send("Target.createTarget", { url: `http://127.0.0.1:${HTTP_PORT}/sheet` });
   const sheetInfo = await waitFor(async () => {
     const l = await listTargets();
@@ -679,7 +728,7 @@ async function main() {
   fs.writeFileSync(path.join(tmp, "popup-states.png"), Buffer.from(sheetRes.data, "base64"));
   sheet.close();
 
-  // 8. Copy the final files into docs/assets.
+  // 9. Copy the final files into docs/assets.
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const copy = (from, to) => {
     fs.copyFileSync(path.join(tmp, from), path.join(OUT_DIR, to));
