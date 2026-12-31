@@ -51,6 +51,13 @@ pub mod enum_values {
     pub const STROKE_JOIN_ROUND: u32 = 2;
     pub const STACK_MODE_NONE: u32 = 0;
     pub const COLOR_SPACE_DEFAULT: u32 = 0;
+    pub const SCROLL_DIRECTION_NONE: u32 = 0;
+    pub const SCROLL_DIRECTION_HORIZONTAL: u32 = 1;
+    pub const SCROLL_DIRECTION_VERTICAL: u32 = 2;
+    pub const SCROLL_DIRECTION_BOTH: u32 = 3;
+    pub const SCROLL_BEHAVIOR_SCROLLS: u32 = 0;
+    pub const SCROLL_BEHAVIOR_FIXED: u32 = 1;
+    pub const SCROLL_BEHAVIOR_STICKY: u32 = 2;
 }
 
 // ---------- colours & paints ----------
@@ -200,6 +207,74 @@ impl ImageScaleMode {
             Self::Fill => enum_values::IMAGE_SCALE_FILL,
             Self::Tile => enum_values::IMAGE_SCALE_TILE,
         }
+    }
+}
+
+/// Prototype overflow of a FRAME (`scrollDirection`). `None` leaves the field
+/// off the node, which is what Figma writes for a frame that does not scroll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScrollDirection {
+    #[default]
+    None,
+    Horizontal,
+    Vertical,
+    Both,
+}
+
+impl ScrollDirection {
+    pub fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "horizontal" => Self::Horizontal,
+            "vertical" => Self::Vertical,
+            "both" => Self::Both,
+            _ => Self::None,
+        }
+    }
+
+    fn figma_value(self) -> Option<u32> {
+        match self {
+            Self::None => None,
+            Self::Horizontal => Some(enum_values::SCROLL_DIRECTION_HORIZONTAL),
+            Self::Vertical => Some(enum_values::SCROLL_DIRECTION_VERTICAL),
+            Self::Both => Some(enum_values::SCROLL_DIRECTION_BOTH),
+        }
+    }
+}
+
+/// How a layer behaves inside a scrolling frame (`scrollBehavior`). Only set
+/// when it differs from the default `Scrolls`, like Figma itself does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScrollBehavior {
+    #[default]
+    Scrolls,
+    /// `position: fixed` — stays on screen; must be among the trailing children
+    /// of the scrolling frame.
+    Fixed,
+    /// `position: sticky` — sticks to the top of its direct parent frame.
+    Sticky,
+}
+
+impl ScrollBehavior {
+    pub fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "fixed" => Self::Fixed,
+            "sticky" => Self::Sticky,
+            _ => Self::Scrolls,
+        }
+    }
+
+    fn figma_value(self) -> Option<u32> {
+        match self {
+            Self::Scrolls => None,
+            Self::Fixed => Some(enum_values::SCROLL_BEHAVIOR_FIXED),
+            Self::Sticky => Some(enum_values::SCROLL_BEHAVIOR_STICKY),
+        }
+    }
+}
+
+fn apply_scroll_behavior(node: &mut Message, behavior: ScrollBehavior) {
+    if let Some(v) = behavior.figma_value() {
+        node.set("scrollBehavior", Value::Enum(v));
     }
 }
 
@@ -632,12 +707,35 @@ impl Guid {
     }
 }
 
-fn parent_index(parent: Guid) -> Value {
+fn parent_index(parent: Guid, position: &str) -> Value {
     Value::Object(
         Message::new()
             .with("guid", parent.value())
-            .with("position", Value::Str("!".into())),
+            .with("position", Value::Str(position.into())),
     )
+}
+
+/// Sibling order key. Figma compares `parentIndex.position` strings
+/// lexicographically over the printable range `!`..`~` (94 digits, base 94).
+/// Every sibling gets its own ascending key: Figma Desktop keeps distinct keys
+/// on paste, but when all siblings share `!` it re-indexes them and moves the
+/// first child to the top of the stack, which also made fixed children
+/// (`scrollBehavior: fixed`) fall out of the trailing slots and revert to
+/// scroll. Width is chosen per parent so all its keys have equal length.
+fn position_key(index: usize, count: usize) -> String {
+    let mut width = 1usize;
+    let mut cap = 94usize;
+    while count > cap {
+        width += 1;
+        cap = cap.saturating_mul(94);
+    }
+    let mut v = index;
+    let mut chars = vec![b'!'; width];
+    for slot in chars.iter_mut().rev() {
+        *slot = b'!' + (v % 94) as u8;
+        v /= 94;
+    }
+    String::from_utf8(chars).expect("ascii")
 }
 
 fn at(x: f32, y: f32) -> Value {
@@ -772,6 +870,7 @@ pub struct VectorSpec {
     pub miter_limit: f32,
     pub dash_pattern: Vec<f32>,
     pub opacity: f32,
+    pub scroll_behavior: ScrollBehavior,
 }
 
 #[derive(Debug, Clone)]
@@ -792,6 +891,12 @@ pub struct Frame {
     pub stroke: Option<Border>,
     /// Node opacity 0..=1 (CSS `opacity`); only set when below 1.
     pub opacity: f32,
+    /// Prototype overflow direction; `None` leaves `scrollDirection` off.
+    pub scroll: ScrollDirection,
+    /// Clip content (Figma's `frameMaskDisabled = false`); only set when true.
+    pub clip: bool,
+    /// Position inside a scrolling frame (fixed / sticky / scrolls).
+    pub scroll_behavior: ScrollBehavior,
     pub children: Vec<Element>,
 }
 
@@ -806,6 +911,7 @@ pub struct Rect {
     pub radius: f32,
     pub stroke: Option<Border>,
     pub opacity: f32,
+    pub scroll_behavior: ScrollBehavior,
 }
 
 #[derive(Debug, Clone)]
@@ -940,14 +1046,15 @@ impl Builder {
 
         let mut canvas = self.templates.node("CANVAS")?;
         canvas.set("guid", Guid::CANVAS.value());
-        canvas.set("parentIndex", parent_index(Guid::DOCUMENT));
+        canvas.set("parentIndex", parent_index(Guid::DOCUMENT, "!"));
         canvas.set("name", Value::Str("Page 1".into()));
 
         let mut nodes = vec![doc, canvas];
         let mut root: Option<Guid> = None;
 
-        for element in &scene.elements {
-            let guid = self.emit(element, Guid::CANVAS, &mut nodes)?;
+        for (index, element) in scene.elements.iter().enumerate() {
+            let key = position_key(index, scene.elements.len());
+            let guid = self.emit(element, Guid::CANVAS, &key, &mut nodes)?;
             root.get_or_insert(guid);
         }
 
@@ -959,13 +1066,14 @@ impl Builder {
         &mut self,
         element: &Element,
         parent: Guid,
+        position: &str,
         nodes: &mut Vec<Message>,
     ) -> Result<Guid, Error> {
         match element {
-            Element::Frame(frame) => self.emit_frame(frame, parent, nodes),
-            Element::Rect(rect) => self.emit_rect(rect, parent, nodes),
-            Element::Text(spec) => self.emit_text(spec, parent, nodes),
-            Element::Vector(spec) => self.emit_vector(spec, parent, nodes),
+            Element::Frame(frame) => self.emit_frame(frame, parent, position, nodes),
+            Element::Rect(rect) => self.emit_rect(rect, parent, position, nodes),
+            Element::Text(spec) => self.emit_text(spec, parent, position, nodes),
+            Element::Vector(spec) => self.emit_vector(spec, parent, position, nodes),
         }
     }
 
@@ -973,6 +1081,7 @@ impl Builder {
         &mut self,
         spec: &VectorSpec,
         parent: Guid,
+        position: &str,
         nodes: &mut Vec<Message>,
     ) -> Result<Guid, Error> {
         spec.network.validate()?;
@@ -981,7 +1090,7 @@ impl Builder {
         let guid = self.guid();
         let mut node = self.templates.node("VECTOR")?;
         node.set("guid", guid.value());
-        node.set("parentIndex", parent_index(parent));
+        node.set("parentIndex", parent_index(parent, position));
         node.set("name", Value::Str(spec.name.clone()));
         node.set("size", vec2(spec.size.0, spec.size.1));
         node.set("transform", at(spec.position.0, spec.position.1));
@@ -1013,6 +1122,7 @@ impl Builder {
         if spec.opacity < 1.0 {
             node.set("opacity", Value::Float(spec.opacity.clamp(0.0, 1.0)));
         }
+        apply_scroll_behavior(&mut node, spec.scroll_behavior);
         node.set(
             "vectorData",
             Value::Object(
@@ -1029,12 +1139,13 @@ impl Builder {
         &mut self,
         frame: &Frame,
         parent: Guid,
+        position: &str,
         nodes: &mut Vec<Message>,
     ) -> Result<Guid, Error> {
         let guid = self.guid();
         let mut node = self.templates.node("FRAME")?;
         node.set("guid", guid.value());
-        node.set("parentIndex", parent_index(parent));
+        node.set("parentIndex", parent_index(parent, position));
         node.set("name", Value::Str(frame.name.clone()));
         node.set("size", vec2(frame.size.0, frame.size.1));
         node.set("transform", at(frame.position.0, frame.position.1));
@@ -1060,10 +1171,22 @@ impl Builder {
                 Value::Array(frame.shadows.iter().map(shadow_effect).collect()),
             );
         }
+        // The FRAME template was captured with `frameMaskDisabled = true`
+        // (Clip content off); prototype scrolling needs it on. The template has
+        // no scroll fields, so they are only added when they differ from the
+        // default (no scrolling, scrolls with parent).
+        if frame.clip {
+            node.set("frameMaskDisabled", Value::Bool(false));
+        }
+        if let Some(dir) = frame.scroll.figma_value() {
+            node.set("scrollDirection", Value::Enum(dir));
+        }
+        apply_scroll_behavior(&mut node, frame.scroll_behavior);
         nodes.push(node);
 
-        for child in &frame.children {
-            self.emit(child, guid, nodes)?;
+        for (index, child) in frame.children.iter().enumerate() {
+            let key = position_key(index, frame.children.len());
+            self.emit(child, guid, &key, nodes)?;
         }
         Ok(guid)
     }
@@ -1072,6 +1195,7 @@ impl Builder {
         &mut self,
         rect: &Rect,
         parent: Guid,
+        position: &str,
         nodes: &mut Vec<Message>,
     ) -> Result<Guid, Error> {
         let guid = self.guid();
@@ -1086,7 +1210,7 @@ impl Builder {
             Err(_) => self.templates.node("ROUNDED_RECTANGLE")?,
         };
         node.set("guid", guid.value());
-        node.set("parentIndex", parent_index(parent));
+        node.set("parentIndex", parent_index(parent, position));
         node.set("name", Value::Str(rect.name.clone()));
         node.set("size", vec2(rect.size.0, rect.size.1));
         node.set("transform", at(rect.position.0, rect.position.1));
@@ -1109,6 +1233,7 @@ impl Builder {
         if rect.opacity < 1.0 {
             node.set("opacity", Value::Float(rect.opacity.clamp(0.0, 1.0)));
         }
+        apply_scroll_behavior(&mut node, rect.scroll_behavior);
         nodes.push(node);
         Ok(guid)
     }
@@ -1117,13 +1242,14 @@ impl Builder {
         &mut self,
         spec: &text::TextSpec,
         parent: Guid,
+        position: &str,
         nodes: &mut Vec<Message>,
     ) -> Result<Guid, Error> {
         let layout = text::layout(spec, &mut self.blobs)?;
         let guid = self.guid();
         let mut node = self.templates.node("TEXT")?;
         node.set("guid", guid.value());
-        node.set("parentIndex", parent_index(parent));
+        node.set("parentIndex", parent_index(parent, position));
         node.set("name", Value::Str(spec.characters.clone()));
         node.set("size", vec2(layout.width, layout.height));
         node.set("transform", at(spec.position.0, spec.position.1));
@@ -1151,6 +1277,7 @@ impl Builder {
         if spec.opacity < 1.0 {
             node.set("opacity", Value::Float(spec.opacity.clamp(0.0, 1.0)));
         }
+        apply_scroll_behavior(&mut node, spec.scroll_behavior);
         node.set("textData", layout.text_data);
         node.set("derivedTextData", layout.derived);
         nodes.push(node);

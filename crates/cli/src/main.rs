@@ -185,6 +185,7 @@ fn demo(args: &[String]) -> Result<()> {
             radius: 18.0,
             stroke: None,
             opacity: 1.0,
+            scroll_behavior: Default::default(),
         }));
     }
     if !no_text {
@@ -209,6 +210,9 @@ fn demo(args: &[String]) -> Result<()> {
             stroke: None,
             opacity: 1.0,
             children,
+            scroll: Default::default(),
+            clip: false,
+            scroll_behavior: Default::default(),
         })],
     };
 

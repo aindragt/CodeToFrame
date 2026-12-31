@@ -18,6 +18,24 @@ button, or the page context menu), using the `activeTab` permission.
 
 `dom-to-scene.js` walks the rendered DOM and builds a JSON scene:
 
+- **Viewport frame and scrolling.** A whole-page capture (the root is
+  `document.body` or `document.documentElement` — the popup, shortcut and
+  context-menu path — and `options.viewport !== false`) is framed at the
+  browser viewport: the root frame is
+  `documentElement.clientWidth x clientHeight` (falling back to `innerWidth`
+  / `innerHeight`), filled with the body background, then the html background,
+  then `#ffffff`, and its children keep page coordinates with origin `0,0`.
+  When the page's `scrollWidth` / `scrollHeight` exceeds the viewport, the
+  root frame gets `clip: true` and `scroll: "vertical"`, `"horizontal"` or
+  `"both"`; a page that fits carries no scroll fields. A `position: fixed`
+  element whose containing block is the viewport (no transformed, filtered,
+  contained, `container-type` or `will-change` ancestor) is hoisted out of the
+  DOM tree to the **last** children of the root frame, translated by
+  `-scrollX / -scrollY` and marked `scrollBehavior: "fixed"` — only when the
+  frame actually scrolls. A `position: sticky` element whose nearest scroll
+  container is the page is flagged `scrollBehavior: "sticky"` on a vertically
+  scrolling frame. `options.viewport: false`, and capturing a single element,
+  restore the old full-page root frame.
 - **Layers.** Boxes become `frame` / `rect` elements with fills, corner radius,
   borders, shadows and opacity from computed styles. Inline text stays inside its
   paragraph as one text block. A border whose visible sides share one colour and
@@ -125,6 +143,27 @@ The same crate builds as a native library for the CLI and as
   (`vectorLayerValid`) so a bad shape falls back to the raster instead of
   failing the capture. Proven in Figma Desktop on a fixture and on the live
   GitHub page (53 `VECTOR` nodes): paste + copy-back byte-identical.
+- **Prototype scrolling and layer order.** `scene/mod.rs` models Figma's
+  prototype fields with two enums: `ScrollDirection` (`None`, `Horizontal`,
+  `Vertical`, `Both`; `scrollDirection` enum 0..3, kiwi tag 159) and
+  `ScrollBehavior` (`Scrolls`, `Fixed`, `Sticky`; `scrollBehavior` enum 0..2,
+  tag 186, where fixed is `FIXED_WHEN_CHILD_OF_SCROLLING_FRAME` and sticky is
+  `STICKY_SCROLLS`). `Frame` carries `scroll`, `clip` and `scroll_behavior`;
+  `Rect`, `VectorSpec` and `TextSpec` carry `scroll_behavior`. Only
+  non-default values are written on the node: `clip: true` turns the FRAME
+  template's `frameMaskDisabled` off (Clip content on), a `scroll` direction
+  adds `scrollDirection`, and a behavior other than `Scrolls` adds
+  `scrollBehavior`. `wasm.rs` reads `scroll`, `clip` and `scrollBehavior` from
+  the scene JSON. Every node's `parentIndex.position` is the key
+  `position_key(index, count)` — a base-94 number over the printable range
+  `!`..`~`, fixed width per parent: one digit up to 94 children, two digits
+  beyond (index 0 -> `!!`, 93 -> `!~`, 94 -> `"!`, 95 -> `""`). The canvas
+  keeps `"!"`. Figma Desktop keeps distinct position keys on paste; when all
+  siblings share `"!"` it re-indexes them and moves the first child to the
+  top, which pulls fixed children out of the trailing slots they need, so
+  the distinct keys are what make fixed children survive paste. `emit_frame`,
+  `emit_rect`, `emit_text` and `emit_vector` take the `position: &str` key
+  from their parent.
 - **Encoding.** The scene is encoded as a `fig-kiwi` message: a kiwi schema plus
   the message data, with glyph outlines, `derivedTextData`, paints and blobs, and
   the Figma layer metadata (`fontName`, `fontMetaData`, style overrides).

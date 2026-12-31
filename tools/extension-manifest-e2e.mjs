@@ -395,8 +395,28 @@ function decodePayload(htmlText) {
   return c.decodeMessage(data);
 }
 
-function assertPayloadFeatures(label, msg, borderComputed) {
+function assertPayloadFeatures(label, msg, borderComputed, viewport) {
   const nc = msg.nodeChanges || [];
+
+  // Whole-page capture is framed at the browser viewport: the root frame is
+  // clientWidth x clientHeight, clips, and carries the scroll direction when
+  // the page overflows. The fixed card content extends past the frame bottom.
+  const root = nc.find((n) => n.type === "FRAME");
+  const overflows = viewport.sh > viewport.ch;
+  const wantScroll = overflows ? (viewport.sw > viewport.cw ? "BOTH" : "VERTICAL") : undefined;
+  const eq = (a, b) => typeof a === "number" && Math.abs(a - b) < 1e-3;
+  const rootOk = root && eq(root.size.x, viewport.cw) && eq(root.size.y, viewport.ch) &&
+    root.scrollDirection === wantScroll &&
+    (overflows ? root.frameMaskDisabled === false : root.frameMaskDisabled === true);
+  if (!rootOk) {
+    throw new Error(label + ": root frame is not the viewport: " + JSON.stringify({ size: root?.size, scroll: root?.scrollDirection, mask: root?.frameMaskDisabled, viewport }));
+  }
+  const card = nc.find((n) => n.name === "Fixture Card");
+  if (!card || !(card.transform.m12 + card.size.y > viewport.ch)) {
+    throw new Error(label + ": card must overflow the viewport frame: " + JSON.stringify({ cardY: card?.transform?.m12, cardH: card?.size?.y, viewport }));
+  }
+  console.log(`[${label}] viewport frame=${root.size.x}x${root.size.y} scroll=${root.scrollDirection || "none"} clip=${root.frameMaskDisabled === false} cardBottom=${Math.round(card.transform.m12 + card.size.y)} > ${viewport.ch}`);
+
   const textChars = nc
     .filter((n) => n.type === "TEXT")
     .map((n) => n.textData?.characters ?? "");
@@ -871,6 +891,13 @@ async function main() {
     })())`)
   );
   console.log("border computed:", JSON.stringify(borderComputed));
+  const viewport = JSON.parse(
+    await pageCdp.eval(`JSON.stringify((() => {
+      const de = document.documentElement;
+      return { iw: innerWidth, ih: innerHeight, cw: de.clientWidth, ch: de.clientHeight, sw: de.scrollWidth, sh: de.scrollHeight };
+    })())`)
+  );
+  console.log("viewport       :", JSON.stringify(viewport));
 
   // Prove no content script is injected automatically on page load.
   const tabId = await sw.eval(
@@ -915,7 +942,7 @@ async function main() {
   }
 
   const clip1 = readClipboardHtml();
-  assertPayloadFeatures("shortcut", decodePayload(clip1), borderComputed);
+  assertPayloadFeatures("shortcut", decodePayload(clip1), borderComputed, viewport);
 
   // Test 2: real popup.html button click path on a background tab (activeTab grant
   // for this tab is still active from the shortcut invocation above).
@@ -955,7 +982,7 @@ async function main() {
   }
 
   const clip2 = readClipboardHtml();
-  assertPayloadFeatures("popup", decodePayload(clip2), borderComputed);
+  assertPayloadFeatures("popup", decodePayload(clip2), borderComputed, viewport);
 
   if (SAVE_CLIP) {
     fs.mkdirSync(path.dirname(SAVE_CLIP), { recursive: true });

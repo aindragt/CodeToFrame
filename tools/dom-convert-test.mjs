@@ -67,6 +67,8 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
   .icon { width: 24px; height: 24px; display: inline-block; color: #336699; }
   .sprite { display: none; }
 </style><link rel="stylesheet" href="http://127.0.0.1:${CROSS_PORT}/cross.css"></head><body>
+  <div id="fixedbar" style="position:fixed;top:0;left:0;width:100%;height:40px;background:#112233;"></div>
+  <div id="stickyhead" style="position:sticky;top:0;height:30px;background:#445566;">Sticky Head</div>
   <div id="root">
     <p id="p1" class="prose">Click <a href="#">here</a> to go and <b>read</b> more.</p>
     <li id="li1">Parent item<ul><li>Child item</li></ul></li>
@@ -368,7 +370,37 @@ try {
     document.body.appendChild(deepBox);
     const deep = await win.CodeToFrame.captureScene(deepBox, {});
     deepBox.remove();
+    // Whole-page ("viewport") capture: root = document.body. The fixture page
+    // is taller than the headless viewport, has a fixed bar at the very start
+    // of <body> and a sticky subheader.
+    const bodyView = win.CodeToFrame.sceneFromElement(document.body);
+    const bodyOptOut = win.CodeToFrame.sceneFromElement(document.body, { viewport: false });
+    const withFrame = async (srcdoc) => {
+      const f = document.createElement("iframe");
+      f.style.cssText = "width:300px;height:150px;border:0;display:block;";
+      f.srcdoc = srcdoc;
+      document.body.appendChild(f);
+      await new Promise((res) => f.addEventListener("load", res, { once: true }));
+      const s = win.CodeToFrame.sceneFromElement(f.contentDocument.body).scene;
+      f.remove();
+      return s;
+    };
+    const smallPage = await withFrame('<!doctype html><body style="margin:0;background:#fafafa"><p>Short</p></body>');
+    const widePage = await withFrame('<!doctype html><body style="margin:0"><div style="width:700px;height:50px;background:#00aa00"></div></body>');
+    const bothPage = await withFrame('<!doctype html><body style="margin:0"><div style="width:700px;height:900px;background:#00aa00"></div></body>');
     return {
+      bodyView: {
+        scene: bodyView.scene,
+        vp: {
+          iw: innerWidth, ih: innerHeight,
+          cw: document.documentElement.clientWidth, ch: document.documentElement.clientHeight,
+          sw: document.documentElement.scrollWidth, sh: document.documentElement.scrollHeight,
+        },
+      },
+      bodyOptOut: { height: bodyOptOut.scene.elements[0].frame.height, scroll: bodyOptOut.scene.elements[0].frame.scroll, bodyH: document.body.getBoundingClientRect().height },
+      smallPage: smallPage.elements[0].frame,
+      widePage: widePage.elements[0].frame,
+      bothPage: bothPage.elements[0].frame,
       svgwrap,
       svgshapes: await cap("#svgshapes"),
       svgfallback: await cap("#svgfallback"),
@@ -697,6 +729,43 @@ try {
   assert(results.trunc.truncated === true && results.trunc.elements === 2000, `truncation at 2000 failed: ${JSON.stringify(results.trunc)}`);
   assert(results.deep.truncated === false && results.deep.json.includes("#abcdef") && results.deep.elements >= 41,
     `depth 40 must convert without truncation: ${JSON.stringify({ t: results.deep.truncated, e: results.deep.elements })}`);
+
+  // Whole-page capture = viewport frame + overflowing children + scroll flag.
+  {
+    const vf = results.bodyView.scene.elements[0].frame;
+    const vp = results.bodyView.vp;
+    assert(vp.sh > vp.ch, `fixture page must overflow the headless viewport: ${JSON.stringify(vp)}`);
+    assert(vf.width === vp.cw && vf.height === vp.ch,
+      `viewport frame must be clientWidth x clientHeight: ${JSON.stringify({ w: vf.width, h: vf.height, vp })}`);
+    const expectScroll = vp.sw > vp.cw ? "both" : "vertical";
+    assert(vf.scroll === expectScroll && vf.clip === true, `viewport frame scroll/clip wrong: ${JSON.stringify({ scroll: vf.scroll, clip: vf.clip, vp })}`);
+    assert(Array.isArray(vf.children) && vf.children.length > 0, "viewport frame lost its children");
+    const last = vf.children[vf.children.length - 1];
+    const fixed = last && (last.rect || last.frame);
+    assert(fixed && fixed.name === "div#fixedbar" && fixed.scrollBehavior === "fixed",
+      `fixed bar must be hoisted to the LAST child with scrollBehavior fixed: ${JSON.stringify(fixed)}`);
+    assert(fixed.x === 0 && fixed.y === 0 && fixed.width === vp.cw && fixed.height === 40,
+      `fixed bar keeps viewport coordinates: ${JSON.stringify(fixed)}`);
+    const sticky = vf.children.map((c) => c.rect || c.frame).find((n) => n && n.name === "div#stickyhead");
+    assert(sticky && sticky.scrollBehavior === "sticky", `sticky subheader must be flagged sticky: ${JSON.stringify(sticky)}`);
+    assert(vf.children.filter((c) => (c.rect || c.frame || c.text || {}).scrollBehavior).length === 2,
+      "only the fixed and sticky elements carry scrollBehavior");
+    assert(results.bodyView.scene.elements[0].frame.fill === "#ffffff", `viewport fill = body background: ${vf.fill}`);
+  }
+  // viewport:false keeps the old single-frame body capture.
+  assert(results.bodyOptOut.scroll === undefined && Math.abs(results.bodyOptOut.height - results.bodyOptOut.bodyH) < 0.01,
+    `viewport:false must not frame the page: ${JSON.stringify(results.bodyOptOut)}`);
+  // Short page: viewport frame, no scroll, no clip.
+  assert(results.smallPage.width === 300 && results.smallPage.height === 150 && results.smallPage.scroll === undefined && results.smallPage.clip === undefined,
+    `short page must be a plain viewport frame: ${JSON.stringify({ w: results.smallPage.width, h: results.smallPage.height, s: results.smallPage.scroll, c: results.smallPage.clip })}`);
+  assert(results.smallPage.fill === "#fafafa", `short page keeps body background: ${results.smallPage.fill}`);
+  // Wider than the viewport: horizontal scroll; wider and taller: both.
+  // A horizontal scrollbar eats 15px of the iframe's clientHeight, which is
+  // exactly what a real browser viewport reports.
+  assert(results.widePage.scroll === "horizontal" && results.widePage.clip === true && results.widePage.width === 300 && results.widePage.height >= 130 && results.widePage.height <= 150,
+    `horizontal overflow wrong: ${JSON.stringify({ s: results.widePage.scroll, w: results.widePage.width, h: results.widePage.height, c: results.widePage.clip })}`);
+  assert(results.bothPage.scroll === "both" && results.bothPage.clip === true,
+    `two-axis overflow wrong: ${JSON.stringify({ s: results.bothPage.scroll, w: results.bothPage.width, h: results.bothPage.height })}`);
 
   const wrapChildren = results.wrap.elements[0].frame.children;
   assert(wrapChildren.length === 1, "plain wrapper should have one child");

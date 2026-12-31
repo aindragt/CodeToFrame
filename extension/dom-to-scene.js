@@ -3425,8 +3425,33 @@ function sceneFromElement(root, options = {}) {
   const doc = root.ownerDocument;
   const win = doc.defaultView;
   const rootRect = root.getBoundingClientRect();
-  const originX = rootRect.left + win.scrollX;
-  const originY = rootRect.top + win.scrollY;
+  // Whole-page captures (the popup/shortcut path) are framed at the browser
+  // viewport, with the page's overflow left as children a Figma prototype can
+  // scroll inside that frame. Captures of a single element keep the element's
+  // own box as the root frame.
+  const viewportMode =
+    (root === doc.body || root === doc.documentElement) && options.viewport !== false;
+  // In viewport mode the frame is the viewport, so its origin is the top-left
+  // of the page (document 0,0) rather than the body's margin box.
+  const originX = viewportMode ? 0 : rootRect.left + win.scrollX;
+  const originY = viewportMode ? 0 : rootRect.top + win.scrollY;
+
+  let viewport = null;
+  if (viewportMode) {
+    const de = doc.documentElement;
+    const body = doc.body;
+    const width = de.clientWidth || win.innerWidth;
+    const height = de.clientHeight || win.innerHeight;
+    const contentW = Math.max(de.scrollWidth || 0, body ? body.scrollWidth || 0 : 0);
+    const contentH = Math.max(de.scrollHeight || 0, body ? body.scrollHeight || 0 : 0);
+    const overflowX = contentW > width;
+    const overflowY = contentH > height;
+    viewport = {
+      width,
+      height,
+      scroll: overflowX && overflowY ? "both" : overflowY ? "vertical" : overflowX ? "horizontal" : null,
+    };
+  }
 
   const stats = {
     elements: 0,
@@ -3753,12 +3778,106 @@ function sceneFromElement(root, options = {}) {
     y: Math.round((pageY - originY) * 100) / 100,
   });
 
+  /** Fixed children lifted out of the DOM; appended to the root frame last. */
+  const hoistedFixed = [];
+
+  /** Add a dx/dy to a converted node and all of its descendants (in place). */
+  function translateTree(node, dx, dy) {
+    if (!dx && !dy) return;
+    const entry = Object.entries(node)[0];
+    if (!entry) return;
+    const [kind, value] = entry;
+    if (typeof value.x === "number") value.x = round2(value.x + dx);
+    if (typeof value.y === "number") value.y = round2(value.y + dy);
+    if (kind === "frame" && Array.isArray(value.children)) {
+      for (const c of value.children) translateTree(c, dx, dy);
+    }
+  }
+
+  function setScrollBehavior(node, behavior) {
+    const entry = Object.entries(node)[0];
+    if (entry) entry[1].scrollBehavior = behavior;
+  }
+
+  /**
+   * `position: fixed` stays on screen only when the viewport is its containing
+   * block. A transformed / filtered / contained ancestor becomes the containing
+   * block instead (CSS), and then the element scrolls with the page.
+   */
+  function isViewportFixed(el, style) {
+    if (!viewportMode || !viewport || !viewport.scroll || style.position !== "fixed") return false;
+    let p = el.parentElement;
+    while (p && p !== doc.documentElement) {
+      const s = win.getComputedStyle(p);
+      if (
+        s.transform !== "none" ||
+        s.perspective !== "none" ||
+        s.filter !== "none" ||
+        (s.backdropFilter && s.backdropFilter !== "none") ||
+        /paint|layout|strict|content/.test(s.contain || "") ||
+        (s.containerType && s.containerType !== "normal") ||
+        /transform|perspective|filter/.test(s.willChange || "")
+      ) {
+        return false;
+      }
+      p = p.parentElement;
+    }
+    return true;
+  }
+
+  /**
+   * CSS sticky is relative to the nearest scroll container. Figma's sticky only
+   * sticks inside the scrolling frame, so only elements whose nearest scroll
+   * container is the page itself are marked sticky.
+   */
+  function stickyRelativeToPage(el) {
+    if (
+      !viewportMode ||
+      !viewport ||
+      (viewport.scroll !== "vertical" && viewport.scroll !== "both")
+    ) {
+      return false;
+    }
+    let p = el.parentElement;
+    while (p && p !== doc.body && p !== doc.documentElement) {
+      const s = win.getComputedStyle(p);
+      const scrolls = (v) => v === "auto" || v === "scroll" || v === "hidden" || v === "overlay";
+      if (scrolls(s.overflowX) || scrolls(s.overflowY)) return false;
+      p = p.parentElement;
+    }
+    return true;
+  }
+
+  /**
+   * Convert one element. A viewport-fixed element is lifted out of its DOM
+   * nesting and returned to the root frame as a fixed child (Figma keeps fixed
+   * children as the last children of the scrolling frame); a sticky element
+   * stays in place and is flagged sticky.
+   */
+  function convert(el, depth) {
+    const node = convertElement(el, depth);
+    if (!node || !viewportMode) return node;
+    const style = win.getComputedStyle(el);
+    if (isViewportFixed(el, style)) {
+      // Fixed boxes are measured against the viewport; document coordinates
+      // minus the current scroll give the position in the frame at scroll 0.
+      translateTree(node, -win.scrollX, -win.scrollY);
+      setScrollBehavior(node, "fixed");
+      hoistedFixed.push(node);
+      return null;
+    }
+    if (style.position === "sticky" && stickyRelativeToPage(el)) {
+      setScrollBehavior(node, "sticky");
+    }
+    return node;
+  }
+
   /**
    * @param {Element} el
    * @param {number} depth
    * @returns {object|null} an element for the scene
    */
-  function convert(el, depth) {
+  function convertElement(el, depth) {
     if (depth > MAX_DEPTH) return null;
     if (stats.elements >= MAX_NODES) {
       stats.truncated = true;
@@ -4170,6 +4289,9 @@ function sceneFromElement(root, options = {}) {
       },
     });
   }
+  // Fixed children come last: Figma keeps a scrolling frame's fixed children
+  // in a trailing section (the last N children) of the frame.
+  for (const fixed of hoistedFixed) rootChildren.push(fixed);
 
   const rootStyle = win.getComputedStyle(root);
   const rootWidth = round2(rootRect.width) || 1;
@@ -4179,6 +4301,44 @@ function sceneFromElement(root, options = {}) {
   // The root is the surface being captured; keep white only when it has none.
   const rootFill = hexWithAlpha(parseColor(rootStyle.backgroundColor)) ?? "#ffffff";
   const name = options.name || root.getAttribute?.("data-name") || labelFor(root);
+
+  // In viewport mode the root frame is the browser viewport (a desktop-sized
+  // frame the user can prototype in). Children keep their document
+  // coordinates, so a page taller or wider than the viewport simply overflows
+  // the frame; `scroll` tells Figma to make that overflow scroll in Present
+  // (the frame clips content, exactly like Figma's own "Overflow: Vertical
+  // scrolling" setting).
+  let rootFrame;
+  if (viewportMode && viewport) {
+    const pageFill =
+      rootFill !== "#ffffff"
+        ? rootFill
+        : hexWithAlpha(parseColor(win.getComputedStyle(doc.documentElement).backgroundColor)) ?? "#ffffff";
+    rootFrame = {
+      name,
+      width: viewport.width,
+      height: viewport.height,
+      x: 0,
+      y: 0,
+      fill: pageFill,
+      ...(viewport.scroll ? { clip: true, scroll: viewport.scroll } : {}),
+      ...(rootLayers.length > 0 ? { layers: rootLayers } : {}),
+      ...(rootShadows.length > 0 ? { shadows: rootShadows } : {}),
+      children: rootChildren,
+    };
+  } else {
+    rootFrame = {
+      name,
+      width: rootWidth,
+      height: rootHeight,
+      x: 0,
+      y: 0,
+      fill: rootFill,
+      ...(rootLayers.length > 0 ? { layers: rootLayers } : {}),
+      ...(rootShadows.length > 0 ? { shadows: rootShadows } : {}),
+      children: rootChildren,
+    };
+  }
 
   // Only the images the scene actually references travel with it.
   const images = {};
@@ -4200,21 +4360,7 @@ function sceneFromElement(root, options = {}) {
     name,
     ...(Object.keys(images).length > 0 ? { images } : {}),
     ...(Object.keys(fonts).length > 0 ? { fonts } : {}),
-    elements: [
-      {
-        frame: {
-          name,
-          width: rootWidth,
-          height: rootHeight,
-          x: 0,
-          y: 0,
-          fill: rootFill,
-          ...(rootLayers.length > 0 ? { layers: rootLayers } : {}),
-          ...(rootShadows.length > 0 ? { shadows: rootShadows } : {}),
-          children: rootChildren,
-        },
-      },
-    ],
+    elements: [{ frame: rootFrame }],
   };
 
   return { scene, stats };

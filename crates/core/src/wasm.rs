@@ -310,6 +310,9 @@ fn element_from_json(
             radius: num_field(frame, "radius", 0.0),
             stroke: border_field(frame)?,
             opacity: num_field(frame, "opacity", 1.0),
+            scroll: scroll_direction_field(frame),
+            clip: frame.get("clip").and_then(|c| c.as_bool()).unwrap_or(false),
+            scroll_behavior: scroll_behavior_field(frame),
             children,
         }));
     }
@@ -325,6 +328,7 @@ fn element_from_json(
             radius: num_field(rect, "radius", 0.0),
             stroke: border_field(rect)?,
             opacity: num_field(rect, "opacity", 1.0),
+            scroll_behavior: scroll_behavior_field(rect),
         }));
     }
 
@@ -399,6 +403,7 @@ fn element_from_json(
         if let Some(align) = text.get("align").and_then(|a| a.as_str()) {
             spec = spec.align(crate::scene::text::TextAlign::from_name(align));
         }
+        spec = spec.scroll_behavior(scroll_behavior_field(text));
         return Ok(Element::Text(spec));
     }
 
@@ -517,6 +522,7 @@ fn vector_from_json(vec: &serde_json::Value) -> crate::Result<crate::scene::Vect
             .map(|a| a.iter().filter_map(|v| v.as_f64().map(|n| n as f32)).collect())
             .unwrap_or_default(),
         opacity: num_field(vec, "opacity", 1.0),
+        scroll_behavior: scroll_behavior_field(vec),
     })
 }
 
@@ -697,6 +703,22 @@ fn str_field(v: &serde_json::Value, key: &str, default: &str) -> String {
 
 fn num_field(v: &serde_json::Value, key: &str, default: f32) -> f32 {
     v.get(key).and_then(|n| n.as_f64()).map(|n| n as f32).unwrap_or(default)
+}
+
+/// `scroll: "vertical" | "horizontal" | "both"` on a frame.
+fn scroll_direction_field(v: &serde_json::Value) -> crate::scene::ScrollDirection {
+    match v.get("scroll").and_then(|s| s.as_str()) {
+        Some(s) => crate::scene::ScrollDirection::from_name(s),
+        None => crate::scene::ScrollDirection::None,
+    }
+}
+
+/// `scrollBehavior: "fixed" | "sticky"` on any element.
+fn scroll_behavior_field(v: &serde_json::Value) -> crate::scene::ScrollBehavior {
+    match v.get("scrollBehavior").and_then(|s| s.as_str()) {
+        Some(s) => crate::scene::ScrollBehavior::from_name(s),
+        None => crate::scene::ScrollBehavior::Scrolls,
+    }
 }
 
 fn fill_field(v: &serde_json::Value) -> crate::Result<Option<Rgba>> {
@@ -1254,6 +1276,163 @@ mod tests {
         let s = find("S");
         assert!(s.get("dashPattern").is_none(), "no borderStyle means solid");
         assert!(s.get("strokeCap").is_none());
+    }
+
+    #[test]
+    fn json_scroll_frame_sets_scroll_direction_clip_and_scroll_behavior() {
+        // A non-scrolling outer frame holding a scrolling frame whose last
+        // child is fixed (Figma's fixed section) and whose sticky child is
+        // flagged in place. Fields are only written when they differ from
+        // Figma's defaults.
+        let json = r##"{
+          "name": "Page",
+          "elements": [
+            { "frame": { "name": "Viewport", "width": 1280, "height": 800, "fill": "#0d1117", "clip": true,
+                         "children": [
+                           { "frame": { "name": "Scroll", "width": 1280, "height": 5000, "x": 0, "y": 0,
+                                        "scroll": "vertical", "clip": true,
+                                        "children": [
+                                          { "rect": { "name": "Content", "x": 0, "y": 0, "width": 1280, "height": 5000, "fill": "#ffffff" } },
+                                          { "frame": { "name": "StickyBar", "x": 0, "y": 60, "width": 1280, "height": 40,
+                                                       "scrollBehavior": "sticky", "children": [] } },
+                                          { "rect": { "name": "FixedRect", "x": 0, "y": 0, "width": 1280, "height": 60,
+                                                      "fill": "#111111", "scrollBehavior": "fixed" } },
+                                          { "frame": { "name": "FixedFrame", "x": 0, "y": 740, "width": 1280, "height": 60,
+                                                       "scrollBehavior": "fixed", "children": [] } }
+                                        ] } } ] } }
+          ]
+        }"##;
+        let html = build_from_json(json).expect("scroll scene must build");
+        let raw = crate::extract_from_cf_html(&html).expect("payload");
+        let payload = crate::Payload::decode(&raw).expect("decode payload");
+        let codec = crate::Codec::new(&payload.schema);
+        let msg = codec
+            .decode_by_name("Message", &payload.message_bytes().unwrap())
+            .expect("decode message");
+        let nodes = msg.array("nodeChanges").unwrap();
+        let find = |name: &str| {
+            nodes
+                .iter()
+                .filter_map(|n| n.as_message())
+                .find(|n| n.text("name") == Some(name))
+                .unwrap()
+        };
+
+        let viewport = find("Viewport");
+        assert_eq!(viewport.boolean("frameMaskDisabled"), Some(false), "clip on");
+        assert!(viewport.get("scrollDirection").is_none(), "non-scrolling frame omits it");
+        assert!(viewport.get("scrollBehavior").is_none(), "default scrolls omits it");
+
+        let scroll = find("Scroll");
+        assert_eq!(scroll.boolean("frameMaskDisabled"), Some(false));
+        assert_eq!(scroll.get("scrollDirection"), Some(&Value::Enum(2)), "VERTICAL");
+        assert!(scroll.get("scrollBehavior").is_none());
+
+        let content = find("Content");
+        assert!(content.get("scrollBehavior").is_none(), "default omitted");
+        assert!(content.get("scrollDirection").is_none());
+
+        assert_eq!(find("StickyBar").get("scrollBehavior"), Some(&Value::Enum(2)), "STICKY_SCROLLS");
+        assert_eq!(find("FixedRect").get("scrollBehavior"), Some(&Value::Enum(1)), "FIXED_WHEN_CHILD_OF_SCROLLING_FRAME");
+        assert_eq!(find("FixedFrame").get("scrollBehavior"), Some(&Value::Enum(1)));
+
+        // Re-encode through the real encoder and decode again: the new fields
+        // survive a round trip (tags 115, 159, 186).
+        let re = codec.encode_by_name("Message", &msg).expect("re-encode");
+        let msg2 = codec.decode_by_name("Message", &re).expect("re-decode");
+        let nodes2 = msg2.array("nodeChanges").unwrap();
+        let scroll2 = nodes2
+            .iter()
+            .filter_map(|n| n.as_message())
+            .find(|n| n.text("name") == Some("Scroll"))
+            .unwrap();
+        assert_eq!(scroll2.get("scrollDirection"), Some(&Value::Enum(2)));
+        assert_eq!(scroll2.boolean("frameMaskDisabled"), Some(false));
+    }
+
+    #[test]
+    fn json_scroll_values_horizontal_both_and_text_sticky() {
+        let json = r##"{
+          "elements": [
+            { "frame": { "name": "H", "width": 100, "height": 100, "scroll": "horizontal", "children": [] } },
+            { "frame": { "name": "B", "width": 100, "height": 100, "scroll": "both", "children": [] } },
+            { "frame": { "name": "N", "width": 100, "height": 100, "scroll": "none", "children": [] } },
+            { "text": { "name": "T", "characters": "x", "x": 0, "y": 0, "scrollBehavior": "sticky" } },
+            { "vector": { "name": "V", "x": 0, "y": 0, "width": 10, "height": 10, "scrollBehavior": "fixed",
+                          "fill": "#000000", "vertices": [[0,0],[10,0],[10,10]],
+                          "segments": [ { "start": 0, "end": 1 }, { "start": 1, "end": 2 }, { "start": 2, "end": 0 } ],
+                          "regions": [ { "windingRule": 1, "loops": [[0,1,2]] } ] } }
+          ]
+        }"##;
+        let html = build_from_json(json).expect("scene must build");
+        let raw = crate::extract_from_cf_html(&html).expect("payload");
+        let payload = crate::Payload::decode(&raw).expect("decode payload");
+        let codec = crate::Codec::new(&payload.schema);
+        let msg = codec
+            .decode_by_name("Message", &payload.message_bytes().unwrap())
+            .expect("decode message");
+        let nodes = msg.array("nodeChanges").unwrap();
+        let find = |name: &str| {
+            nodes
+                .iter()
+                .filter_map(|n| n.as_message())
+                .find(|n| n.text("name") == Some(name))
+                .unwrap()
+        };
+        assert_eq!(find("H").get("scrollDirection"), Some(&Value::Enum(1)), "HORIZONTAL");
+        assert_eq!(find("B").get("scrollDirection"), Some(&Value::Enum(3)), "BOTH");
+        assert!(find("N").get("scrollDirection").is_none(), "none omits the field");
+        assert_eq!(find("N").boolean("frameMaskDisabled"), Some(true), "clip off keeps the template value (mask disabled)");
+        // A TEXT node is named after its characters, not its JSON `name`.
+        assert_eq!(find("x").get("scrollBehavior"), Some(&Value::Enum(2)), "text sticky");
+        assert_eq!(find("V").get("scrollBehavior"), Some(&Value::Enum(1)), "vector fixed");
+    }
+
+    #[test]
+    fn json_sibling_positions_are_distinct_and_ascending() {
+        // Figma re-indexes siblings that all share the same parentIndex.position
+        // and moves the first child to the top of the stack; fixed children then
+        // fall out of the trailing slots and revert to scroll on paste. Each
+        // sibling gets its own ascending key instead: '!'..'~' up to 94
+        // children, two digits beyond that.
+        let kids: Vec<String> = (0..96)
+            .map(|i| {
+                format!(
+                    r##"{{ "rect": {{ "name": "R{i}", "width": 4, "height": 4, "fill": "#000000" }} }}"##
+                )
+            })
+            .collect();
+        let json = format!(
+            r#"{{ "elements": [ {{ "frame": {{ "name": "F", "width": 50, "height": 50, "children": [ {} ] }} }} ] }}"#,
+            kids.join(",")
+        );
+        let html = build_from_json(&json).expect("scene must build");
+        let raw = crate::extract_from_cf_html(&html).expect("payload");
+        let payload = crate::Payload::decode(&raw).expect("decode payload");
+        let codec = crate::Codec::new(&payload.schema);
+        let msg = codec
+            .decode_by_name("Message", &payload.message_bytes().unwrap())
+            .expect("decode message");
+        let nodes = msg.array("nodeChanges").unwrap();
+        let pos = |name: &str| -> String {
+            nodes
+                .iter()
+                .filter_map(|n| n.as_message())
+                .find(|n| n.text("name") == Some(name))
+                .and_then(|n| n.sub("parentIndex"))
+                .and_then(|p| p.text("position").map(|s| s.to_string()))
+                .unwrap_or_default()
+        };
+        assert_eq!(pos("F"), "!");
+        assert_eq!(pos("R0"), "!!");
+        assert_eq!(pos("R93"), "!~");
+        assert_eq!(pos("R94"), "\"!");
+        assert_eq!(pos("R95"), "\"\"");
+        let all: Vec<String> = (0..96).map(|i| pos(&format!("R{i}"))).collect();
+        let mut sorted = all.clone();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 96, "distinct keys");
+        assert_eq!(sorted, all, "ascending in scene order");
     }
 
     #[test]

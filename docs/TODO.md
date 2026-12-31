@@ -5,6 +5,39 @@ which release) when it ships.
 
 ## Done
 
+- **Viewport frame with prototype scrolling, fixed children and sticky -
+  shipped in v0.6.0, proven in Figma Desktop.** A whole-page capture is now
+  framed at the browser viewport (`documentElement.clientWidth x clientHeight`)
+  instead of the full page height. `extension/dom-to-scene.js` (`viewportMode`,
+  `translateTree`, `setScrollBehavior`, `isViewportFixed`,
+  `stickyRelativeToPage`) keeps children in page coordinates with origin 0,0,
+  marks the root `clip: true` + `scroll: vertical | horizontal | both` when the
+  page overflows, hoists viewport-fixed elements to the last root children
+  translated by `-scrollX / -scrollY` with `scrollBehavior: "fixed"`, and flags
+  page-sticky elements `"sticky"`; `viewport: false` opts out.
+  `crates/core/src/scene/mod.rs` adds `ScrollDirection` / `ScrollBehavior`,
+  `Frame { scroll, clip, scroll_behavior }`, `scroll_behavior` on `Rect` /
+  `VectorSpec` / `TextSpec`, and `position_key(index, count)` so every sibling
+  gets its own base-94 `parentIndex.position` (with all siblings on `"!"`
+  Figma re-indexed them and moved the first child to the top, which reverted
+  fixed children to `SCROLLS`). Dashboard fixture 1247 x 704 (scroll height
+  1217): 104 elements, 70 text nodes, 172 `nodeChanges`; paste + copy-back 173
+  `nodeChanges` with root `scrollDirection: VERTICAL`,
+  `frameMaskDisabled: false`, sidebar / topbar / fab
+  `FIXED_WHEN_CHILD_OF_SCROLLING_FRAME`, subhead `STICKY_SCROLLS`, no
+  `fixedChildrenDivider`; Present scrolled to items 7-14 and the closing card
+  while the fixed layers stayed. Live GitHub: 1236 `nodeChanges` = 1234 layers
+  (FRAME 755, ROUNDED_RECTANGLE 31, VECTOR 54, TEXT 394), 15 image fills,
+  root frame 1249 x 805 `scrollDirection: VERTICAL`, sticky box preserved in
+  copy-back. Tests: 42 wasm-feature unit tests (incl.
+  `json_scroll_frame_sets_scroll_direction_clip_and_scroll_behavior`,
+  `json_scroll_values_horizontal_both_and_text_sticky`,
+  `json_sibling_positions_are_distinct_and_ascending`), the workspace tests,
+  `tools/dom-convert-test.mjs` (viewport / opt-out / short / wide / both
+  fixtures), e2e. Screenshots `docs/assets/dashboard-viewport-figma.png`,
+  `docs/assets/dashboard-viewport-proto.png`,
+  `docs/assets/github-viewport-figma.png`. Details in
+  [VERIFICATION.md](VERIFICATION.md#viewport-frame-scrolling-fixed-and-sticky-v060).
 - **Live GitHub capture with vector nodes - shipped in v0.5.1, proven in
   Figma Desktop.** Re-capturing `github.com/aindragt/CodeToFrame` with the
   v0.5.0 converter failed: `VectorNetwork::validate` rejected `octicon-link`
@@ -110,3 +143,19 @@ which release) when it ships.
   <clipboard.html>` decodes it with the real decoder, re-encodes it with the
   real encoder (byte-identical), and checks all 1110 layers, 63 image fills,
   88 strokes, 13 effects and 42 image SHA-1s (`docs/VERIFICATION.md`).
+- **Sticky offset is not representable (found in v0.6.0).** Figma's sticky
+  child sticks to the top of its scrolling frame and has no CSS `top` offset.
+  In the v0.6.0 dashboard fixture the sticky sub-heading came back
+  `STICKY_SCROLLS`, but after scrolling it was not visible below the fixed top
+  bar. Treat sticky as a flag, not a pixel-exact offset.
+- **Fixed inside a transformed / filtered / contained / `will-change`
+  ancestor is not hoisted (v0.6.0).** CSS makes that ancestor the containing
+  block, so the element stays a normal scroll child instead of joining the
+  root frame's fixed children.
+- **Horizontal and both-axis scrolling in Present (v0.6.0).** `scroll:
+  "horizontal"` and `"both"` were checked only in the converter tests and
+  payload assertions; no Figma Present session was run with them.
+- **Figma in the browser with a scrolling payload (v0.6.0).** The viewport /
+  scroll / fixed / sticky payloads were pasted and copied back in Figma
+  Desktop only; `figma.com` was not re-checked with them (same manual
+  sign-in limitation as the Figma Web re-check above).

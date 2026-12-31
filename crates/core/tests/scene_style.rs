@@ -27,6 +27,7 @@ fn rect_el(fill: Option<Rgba>, stroke: Option<Rgba>, stroke_width: f32, opacity:
         radius: 6.0,
         stroke: stroke.map(|c| Border::uniform(c, stroke_width, BorderStyle::Solid)),
         opacity,
+        scroll_behavior: Default::default(),
     })
 }
 
@@ -77,6 +78,9 @@ fn frame_border_added_only_when_present() {
         stroke: None,
         opacity: 1.0,
         children: vec![],
+        scroll: Default::default(),
+        clip: false,
+        scroll_behavior: Default::default(),
     };
     let bordered = Frame {
         name: "f-border".into(),
@@ -191,6 +195,7 @@ fn rect_gradient_and_shadows_emit_figma_paints_and_effects() {
         radius: 8.0,
         stroke: None,
         opacity: 1.0,
+        scroll_behavior: Default::default(),
     };
     let nodes = build(vec![Element::Rect(rect)]);
     let r = nodes.iter().find(|n| n.text("name") == Some("hero")).unwrap();
@@ -246,6 +251,9 @@ fn frame_gets_effects_only_when_it_has_shadows() {
         stroke: None,
         opacity: 1.0,
         children: vec![],
+        scroll: Default::default(),
+        clip: false,
+        scroll_behavior: Default::default(),
     };
     let shadowed = Frame {
         name: "f-shadow".into(),
@@ -303,6 +311,7 @@ fn image_rect(name: &str, hash_hex: &str, mode: ImageScaleMode) -> Element {
         radius: 0.0,
         stroke: None,
         opacity: 1.0,
+        scroll_behavior: Default::default(),
     })
 }
 
@@ -401,6 +410,7 @@ fn background_layers_are_painted_bottom_first_above_the_solid_fill() {
         radius: 0.0,
         stroke: None,
         opacity: 1.0,
+        scroll_behavior: Default::default(),
     };
     let (nodes, blobs) = build_with_images(
         vec![Element::Rect(rect)],
@@ -430,6 +440,7 @@ fn gradient_with_fewer_than_two_stops_is_dropped() {
         radius: 0.0,
         stroke: None,
         opacity: 1.0,
+        scroll_behavior: Default::default(),
     };
     let nodes = build(vec![Element::Rect(rect)]);
     let r = nodes.iter().find(|n| n.text("name") == Some("one-stop")).unwrap();
@@ -448,6 +459,7 @@ fn bordered_rect(name: &str, border: Border) -> Element {
         radius: 0.0,
         stroke: Some(border),
         opacity: 1.0,
+        scroll_behavior: Default::default(),
     })
 }
 
@@ -611,6 +623,7 @@ fn rect_radial_and_conic_gradients_emit_figma_paints() {
         radius: 0.0,
         stroke: None,
         opacity: 1.0,
+        scroll_behavior: Default::default(),
     };
     let nodes = build(vec![Element::Rect(rect)]);
     let r = nodes.iter().find(|n| n.text("name") == Some("grads")).unwrap();

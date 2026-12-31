@@ -25,7 +25,7 @@ pub use scene::text::TextSpec;
 pub use scene::{
     BackgroundLayer, Border, BorderStyle, Builder, ConicGradient, Element, Frame, GradientStop,
     Guid, ImageFill, ImageScaleMode, LinearGradient, RadialGradient, Rect, Region, Rgba, Scene,
-    Segment, Shadow, Templates, VectorNetwork, VectorSpec, Vertex,
+    ScrollBehavior, ScrollDirection, Segment, Shadow, Templates, VectorNetwork, VectorSpec, Vertex,
 };
 
 // `PasteOptions` is declared below in this module.

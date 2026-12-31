@@ -24,6 +24,7 @@ in Figma in the browser (`figma.com`); see
 | Real site: live `github.com/aindragt/CodeToFrame` captured by the unpacked extension, pasted into a new Figma Desktop file | proven, measured (v0.3.2: 200 layers pasted, 200/200 identical in the clipboard copy-back: 136 `FRAME`, 56 `TEXT`, 8 `ROUNDED_RECTANGLE`; v0.4.0, first run: 1013 layers pasted, 1013/1013 identical; v0.4.0 re-run after the page grew: 1110 layers - 667 `FRAME`, 364 `TEXT`, 79 `ROUNDED_RECTANGLE`, 63 `IMAGE` fills with the same 42 hashes, 88 strokes, 13 shadows, 14,053 characters of text - 1110/1110 identical in the clipboard copy-back; v0.5.1, fixed vector converter: 1257 layers - 768 `FRAME`, 395 `TEXT`, 41 `ROUNDED_RECTANGLE`, 53 `VECTOR`, 14 `IMAGE` fills (11 `<img>` + 3 raster SVG fallbacks) with 14 hashes, 95 stroke nodes, 14 effects, 16,050 characters - 1257/1257 identical in the clipboard copy-back, 53/53 `VECTOR` blobs byte-identical; see [Real site](#real-site-githubcomaindragtcodetoframe) and [Vector nodes on the live GitHub page](#vector-nodes-on-the-live-github-page-v051)) |
 | Capture completeness (v0.4.0): inline `<svg>` icons rasterised at 4x (computed styles, `currentColor`, `<use>` symbols, `url(#id)` gradients), `::before`/`::after` text and boxes, mixed-colour / `double` / `outline` border bars, `<br>` and `pre` text, 2000-element / 48-level limits | proven in Chrome 159 (unit cases in `tools/dom-convert-test.mjs`; pixels sampled from the rasterised PNGs for `currentColor`, `<use>` and gradient fills) and on the live GitHub page (202 -> 1015 `nodeChanges` on the first run, 1112 on the re-run, 72/576 -> 563/576 and 623/636 visible text tokens, paste + copy-back 1013/1013 and 1110/1110 identical; see [Real site](#real-site-githubcomaindragtcodetoframe)) |
 | Vector nodes (v0.5.0): a simple inline `<svg>` (solid fill/stroke paths, rects, circles, ellipses, lines, polygons, polylines, translated `<g>`) becomes editable `VECTOR` node(s) with a `vectorNetworkBlob`; everything else stays a 4x raster image fill | proven in Figma Desktop, measured (fixture with 11 inline SVGs -> 25 layers: 12 `FRAME`, 1 `TEXT`, 10 `VECTOR`, 2 `ROUNDED_RECTANGLE` fallbacks; paste into a new scratch file + copy-back 25/25 identical, all 10 network blobs byte-identical incl. the two-loop even-odd hole; v0.5.1 fixes loop closure across a rounding boundary and adds a JS mirror of `validate()`; live `github.com/aindragt/CodeToFrame` re-capture: 53 `VECTOR` nodes from 50 visible simple SVGs (3 icons with two shapes), 3 raster SVG fallbacks, 14 `IMAGE` fills, 1257/1257 layers identical in the clipboard copy-back, 53/53 `VECTOR` blobs byte-identical; see [Vector nodes](#vector-nodes-v050) and [Vector nodes on the live GitHub page](#vector-nodes-on-the-live-github-page-v051)) |
+| Viewport frame with prototype scrolling (v0.6.0): whole-page capture framed at the browser viewport, overflow as `scrollDirection` + Clip content, `position: fixed` as Figma fixed children, `position: sticky` flagged, distinct sibling order keys | proven in Figma Desktop, measured (dashboard fixture 1247 x 704, scroll height 1217: root frame `scrollDirection` `VERTICAL`, `frameMaskDisabled` false, 3 fixed children plus a sticky sub-heading; paste + copy-back kept the scroll direction, the three `FIXED_WHEN_CHILD_OF_SCROLLING_FRAME` children and `STICKY_SCROLLS`, positions exactly as sent; Layers panel shows FIXED / SCROLLS sections; Present scrolls the content while sidebar, top bar and floating button stay fixed; live `github.com/aindragt/CodeToFrame`: 1234 layers, root frame 1249 x 805 scroll `VERTICAL`, sticky box preserved in copy-back; horizontal / both-axis scrolling covered by converter tests and payload assertions only; see [Viewport frame, scrolling, fixed and sticky](#viewport-frame-scrolling-fixed-and-sticky-v060)) |
 | Extension popup UI: idle, capturing, success, truncated and error states, light and dark, 360 px and 320 px | fixed in v0.3.3, copy updated in v0.4.0; driven in Chrome 159 with the unpacked extension (real fixture captures `19 elemen / 11 teks / 2 kotak`; a page with 2150 extra tiles shows `2002 / 4 / 1995` plus the amber `Hasil terpotong. Halaman melewati batas 2000 elemen atau 48 level` block; the popup's own tab triggers the unsupported-page error; every visible text node measured >= 4.5 : 1 in both themes, min 5.10 : 1 light / 4.81 : 1 dark hover; no horizontal overflow at 320 px; `npm run test:e2e` still passes through the real popup button). See [Popup UI](#popup-ui) |
 | Kerning from `GPOS` (`kern` feature: PairPos formats 1 and 2, extension lookups) and the legacy `kern` table (format 0) | proven in Figma, measured (bundled Inter pairs match Chrome/HarfBuzz exactly; `AVATAR To` glyph x 0/49.727/99.453/147.852/192.695/247.891/321.875/367.266; Figma ink width 510 vs Chrome 511 px, unkerned 549; see `STATUS-PASTE.md`) |
 | Bundled Inter weights: Regular, Medium, SemiBold, Bold | proven |
@@ -366,6 +367,91 @@ a new scratch Figma Desktop file (`Untitled`, Drafts/Free; the team files
   commit counter), so layer totals differ for that reason too.
 - **Not proven:** editing a vector network interactively in the Figma UI;
   Figma in the browser with a `VECTOR` payload.
+
+## Viewport frame, scrolling, fixed and sticky (v0.6.0)
+
+2026-12-31, Figma Desktop scratch `Untitled` file (Drafts/Free; the team files
+`PBL` and `UAS - Indra Pramudya` were not touched). A whole-page capture is
+now framed at the browser viewport; overflow below or beside the fold is left
+as children of that frame and the frame carries Figma's prototype scroll
+settings.
+
+- **Dashboard fixture payload.** A synthetic page (fixed sidebar 240 px, fixed
+  top bar at x 240, fixed 56 px floating button bottom-right, sticky
+  sub-heading inside the main column, 14 rows and a closing card) captured in
+  headless Chrome at 1247 x 704 CSS px, scroll height 1217: 104 elements, 70
+  text nodes, 172 `nodeChanges` (`DOCUMENT` 1, `CANVAS` 1, `FRAME` 100,
+  `TEXT` 70), 1482 blobs. Root frame `body` 1247 x 704, fill `#f3f5f8`,
+  `scrollDirection: VERTICAL`, `frameMaskDisabled: false`; children `div.main`
+  (240,0 1007 x 1216.63; holds `div#subhead` at 0,56 flagged sticky and
+  `div.content`), then `div#sidebar` (0,0 240 x 704), `div#topbar` (240,0
+  1007 x 56) and `div#fab` (1159,616 56 x 56) as the last three children.
+- **First paste, all sibling positions `"!"` (before the order fix).** Figma
+  re-indexed the duplicates and moved the first child (`div.main`) to the top:
+  copy-back positions were ` ~` (`div#sidebar`), ` ~O` (`div#topbar`),
+  ` ~f` (`div#fab`), `!` (`div.main`), and all three fixed children came back
+  `scrollBehavior: SCROLLS` while the frame kept `scrollDirection: VERTICAL`
+  and the sticky sub-heading kept `STICKY_SCROLLS`. Toggling "Fix position when
+  scrolling" on `div#topbar` by hand in Figma moved it to position `"` and wrote
+  `FIXED_WHEN_CHILD_OF_SCROLLING_FRAME`; no node carried
+  `fixedChildrenDivider`. Fix: `position_key` gives every sibling a distinct
+  ascending key over `!`..`~` (base 94, fixed width per parent).
+- **Paste + copy-back with the order fix.** 173 `nodeChanges` (`FRAME` 100,
+  `TEXT` 70). The root frame kept `scrollDirection: VERTICAL` and
+  `frameMaskDisabled: false`; `div#sidebar`, `div#topbar` and `div#fab` came
+  back `FIXED_WHEN_CHILD_OF_SCROLLING_FRAME`; `div#subhead` came back
+  `STICKY_SCROLLS`; positions came back exactly as sent (`!!"`, `!!#`, `!!$`,
+  `!!%` for the root's four children, `!!"` / `!!#` for `div.main`'s two); no
+  `fixedChildrenDivider` on any node.
+- **UI:** the Layers panel shows `body` with a **FIXED** section (`div#fab`,
+  `div#topbar`, `div#sidebar`) and a **SCROLLS** section (`div.main`); the
+  Design panel shows W 1247, H 704, **Clip content** checked, fill `F3F5F8`;
+  the Prototype tab shows **Scroll overflow: Vertical**. Screenshot:
+  [`assets/dashboard-viewport-figma.png`](assets/dashboard-viewport-figma.png).
+- **Present:** after 12 mouse-wheel ticks the list showed items 7-14 and the
+  closing card while the sidebar, the top bar ("Buat Pengajuan Proposal",
+  "Indra - Admin") and the floating "+" button stayed in place. Screenshot:
+  [`assets/dashboard-viewport-proto.png`](assets/dashboard-viewport-proto.png).
+  The sticky `div#subhead` was not visible below the fixed top bar after
+  scrolling: Figma sticks a sticky child to the top of the scrolling frame and
+  has no CSS `top` offset, so it is treated as a flag only.
+- **Live GitHub re-capture** (`github.com/aindragt/CodeToFrame`, Chrome 159,
+  window 1280 x 900 at scale 1, viewport 1249 x 805, scroll height 10014,
+  real `Ctrl+Shift+E`): 1236 `nodeChanges` = 1234 layers - `FRAME` 755,
+  `ROUNDED_RECTANGLE` 31, `VECTOR` 54, `TEXT` 394; fill paints SOLID 674 /
+  IMAGE 15 (15 unique hashes), 90 stroke nodes, 12 effects, 16,195 characters
+  of text, fonts `Inter` Regular 324 / Medium 12 / SemiBold 57 / Bold 1,
+  14,063 blobs; 54/54 vector networks valid (61,120 blob bytes, 36 regions
+  with more than one loop). Root frame `body.logged-out` 1249 x 805,
+  `scrollDirection: VERTICAL`, `frameMaskDisabled: false`, one child
+  `div.logged-out`; the latest-commit box `div.Box_3__Na7qEQ` is
+  `STICKY_SCROLLS`; the repo page has no viewport-fixed element, so no fixed
+  child. Paste into the fresh scratch `Untitled` file + copy-back: 1237
+  `nodeChanges` with the same layer counts, `scrollDirection: VERTICAL` and
+  the sticky flag intact. Screenshot:
+  [`assets/github-viewport-figma.png`](assets/github-viewport-figma.png)
+  (`body.logged-out` selected: W 1249, H 805, Clip content checked, fill
+  `0D1117`). Layer counts differ slightly from v0.5.1 (1257 layers at
+  1265 x 900) because the viewport height and the asynchronous page content
+  differed between the two captures.
+- **Tests:** `tools/dom-convert-test.mjs` frames the `PAGE` fixture (with a
+  fixed bar and a sticky heading) at the headless viewport, asserting the root
+  frame equals the client size, `scroll: vertical`, `clip: true`, the fixed bar
+  hoisted last with `scrollBehavior: "fixed"` at x/y 0 and viewport width, the
+  sticky heading flagged, and only those nodes carrying a scroll behaviour;
+  `viewport: false` restores the old tall frame (height equals the body box);
+  a short page gets a plain viewport frame with no scroll/clip; `srcdoc`
+  iframes at 300 x 150 cover `horizontal` and `both`. Rust:
+  `json_scroll_frame_sets_scroll_direction_clip_and_scroll_behavior`,
+  `json_scroll_values_horizontal_both_and_text_sticky` and
+  `json_sibling_positions_are_distinct_and_ascending` (96 siblings: two-digit
+  keys, distinct and ascending). `npm run test:e2e` measured viewport
+  1021 x 703, `scrollDirection: VERTICAL`, Clip content on, card bottom
+  1285 > 703, 50 `nodeChanges`; `npm test` and `npm run test:e2e` pass.
+- **Not proven:** horizontal and both-axis scrolling in a Figma Present
+  session; `position: fixed` inside a transformed / filtered / contained /
+  `will-change` ancestor (not hoisted, stays a scroll child); Figma in the
+  browser with a scrolling payload; a sticky offset (`top`) in Figma.
 
 ## Popup UI
 

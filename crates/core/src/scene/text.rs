@@ -17,7 +17,7 @@
 
 use crate::font::{blob, TrueType};
 use crate::kiwi::{Message, Value};
-use crate::scene::Rgba;
+use crate::scene::{Rgba, ScrollBehavior};
 use crate::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +68,8 @@ pub struct TextSpec {
     /// instance, e.g. Google's "Source Sans 3 ExtraLight" variable file used
     /// at weight 400).
     pub label: Option<FontLabel>,
+    /// Position inside a scrolling frame (fixed / sticky / scrolls).
+    pub scroll_behavior: ScrollBehavior,
 }
 
 #[derive(Debug, Clone)]
@@ -99,7 +101,13 @@ impl TextSpec {
             font: FontSource::TrueTypeBytes(font_bytes),
             axis_weight: None,
             label: None,
+            scroll_behavior: ScrollBehavior::Scrolls,
         }
+    }
+
+    pub fn scroll_behavior(mut self, behavior: ScrollBehavior) -> Self {
+        self.scroll_behavior = behavior;
+        self
     }
 
     pub fn axis_weight(mut self, weight: Option<f32>) -> Self {

@@ -24,6 +24,9 @@ fn frame_with(children: Vec<Element>) -> Scene {
             stroke: None,
             opacity: 1.0,
             children,
+            scroll: Default::default(),
+            clip: false,
+            scroll_behavior: Default::default(),
         })],
     }
 }
@@ -39,6 +42,7 @@ fn rect(radius: f32, fill: Option<Rgba>) -> Element {
         radius,
         stroke: None,
         opacity: 1.0,
+        scroll_behavior: Default::default(),
     })
 }
 
@@ -89,6 +93,9 @@ fn rounded_frame_with_bold_text_builds() {
                     .size(13.0)
                     .color(Rgba::WHITE),
             )],
+            scroll: Default::default(),
+            clip: false,
+            scroll_behavior: Default::default(),
         })],
     };
     let out = build_paste(&scene, &templates()).expect("rounded badge must build");

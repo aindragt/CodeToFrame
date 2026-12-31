@@ -66,6 +66,7 @@ seen on that page are in
 | Area | What gets converted |
 |---|---|
 | **Layers & layout** | Page structure as nested `FRAME` and `RECTANGLE` layers with fills, fill alpha / CSS opacity and corner radius; solid, dashed, dotted and per-side borders as strokes; mixed-colour/styles, `double`, `groove`/`ridge`/`inset`/`outset` and `outline` borders as bar layers; `::before` / `::after` pseudo-element boxes and inline generated text |
+| **Viewport & scrolling** | Whole-page captures land as a browser-viewport-sized frame (`documentElement.clientWidth x clientHeight`) with the page's overflow set as Figma prototype scrolling — vertical, horizontal or both, Clip content on — so **Present** scrolls the page inside the frame; `position: fixed` bars become Figma fixed children that stay still while the content scrolls; `position: sticky` elements are flagged sticky |
 | **Text** | Real glyph outlines in Figma `derivedTextData`; TrueType, CFF/OTF (plain and CID-keyed), `.ttc`, WOFF, WOFF2 and variable `wght` fonts; page `@font-face` matching (weight ranges, declared italics, `unicode-range`, same-origin and CORS cross-origin CSS); GPOS kerning; bundled Inter Regular/Medium/SemiBold/Bold fallback; multi-line wrapping; `<br>` line breaks; `white-space: pre` / `pre-wrap` / `pre-line` code blocks; left/center/right alignment; inline words kept in one text block |
 | **Gradients** | `linear-gradient`, `radial-gradient`, `conic-gradient`, the three `repeating-*` forms, any number of stops and per-stop alpha, colour hints, and `in <colour-space>` interpolation (`oklab`, `oklch`, `lab`, `lch`, `display-p3`, `hsl`, `hwb`, …) |
 | **Vectors** | Simple inline `<svg>` (solid fill/stroke `path`, `rect`, `circle`, `ellipse`, `line`, `polygon`, `polyline`, translated or scaled `<g>`) becomes editable `VECTOR` nodes with a vector network: straight and cubic segments, filled regions, even-odd holes, strokes with caps, joins and dash patterns |
@@ -97,6 +98,24 @@ scratch Figma Desktop file and copied back, all 1257 layers came back
 identical and every vector network byte-for-byte.
 
 ![A Figma Desktop scratch file showing the live GitHub repository page as editable layers, with the Code tab's <> Octicon selected: the Layers panel shows svg.octicon and the Properties panel shows Vector path, 16 x 16, fill #9198A1](docs/assets/github-vector-figma.png)
+
+v0.6.0 frames a whole-page capture at the browser viewport and turns the page's
+overflow into Figma prototype scrolling: the root frame is the viewport size
+with Clip content on and Scroll overflow Vertical, and pressing **Present**
+scrolls the page inside it. `position: fixed` bars — a sidebar, a top bar, a
+floating button — become real Figma fixed children (the **FIXED** section in
+the Layers panel) and stay in place while the content scrolls; `position:
+sticky` elements are flagged sticky. On a 1247 x 704 dashboard fixture with 14
+rows, Present scrolled to the last rows and the closing card while the fixed
+sidebar, top bar and floating button stayed put. The live GitHub page captured
+as a 1249 x 805 frame (`scrollDirection: VERTICAL`, 1234 layers) kept its
+scroll direction and sticky box through paste and copy-back.
+
+![A Figma Desktop scratch file with the dashboard fixture pasted as a frame named body, 1247 x 704: the Layers panel shows FIXED (div#fab, div#topbar, div#sidebar) and SCROLLS (div.main) sections, the Design panel shows Clip content checked and fill F3F5F8](docs/assets/dashboard-viewport-figma.png)
+
+![The same frame played as a prototype after scrolling: items 7 to 14 and the closing card are visible while the sidebar, the top bar and the floating + button stayed in place](docs/assets/dashboard-viewport-proto.png)
+
+![A Figma Desktop scratch file with the live GitHub repository page pasted as a frame named body.logged-out, 1249 x 805, Clip content checked, fill 0D1117](docs/assets/github-viewport-figma.png)
 
 ## How it works
 
@@ -231,6 +250,15 @@ both themes: [docs/assets/popup-states.png](docs/assets/popup-states.png).*
   120 images, 4 MB each, 16 MB total; up to 150 inline SVGs). Small external
   SVG images are upscaled up to 4x (longest side target 128 px). CSS filters,
   `mask-image`, `border-image` and `image-set()` are not applied.
+- **Viewport frame and scrolling.** The root frame clips to the viewport on the
+  Figma canvas; the content past the fold is visible in Present, not on the
+  canvas. `position: sticky` is only a flag: Figma sticks the layer to the top
+  of its frame and has no CSS `top` offset. A `position: fixed` element inside
+  a transformed, filtered, contained or `will-change` ancestor is not hoisted
+  (that ancestor becomes its containing block in CSS too). Horizontal and
+  both-axis scrolling are covered by converter tests and payload assertions,
+  not by a Figma Present session, and Figma in the browser was not re-checked
+  with a scrolling payload.
 - **Figma format.** The engine targets Figma's schema v110. If Figma changes it,
   the payload needs re-deriving from a fresh capture.
 
@@ -273,7 +301,9 @@ and the popup button, and decodes the resulting clipboard payload. See
   usage rules
 - [spikes/clipboard-dump/STATUS-PASTE.md](spikes/clipboard-dump/STATUS-PASTE.md)
   — raw proof log from Figma Desktop and Figma in the browser
-- [docs/releases/v0.5.1.md](docs/releases/v0.5.1.md) - release notes (live
+- [docs/releases/v0.6.0.md](docs/releases/v0.6.0.md) - release notes (viewport
+  frame with prototype scrolling, fixed children and sticky);
+  [docs/releases/v0.5.1.md](docs/releases/v0.5.1.md) - release notes (live
   GitHub vector capture: loop closure across a rounding boundary, 53 `VECTOR`
   nodes);
   [docs/releases/v0.5.0.md](docs/releases/v0.5.0.md) - release notes (editable

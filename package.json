@@ -1,6 +1,6 @@
 {
   "name": "codetoframe",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "private": true,
   "description": "Copy a real webpage and paste it straight onto a Figma canvas.",
   "scripts": {

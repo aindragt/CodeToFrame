@@ -1209,3 +1209,70 @@ Pramudya` tidak disentuh; paste di file scratch `Untitled` baru.
   capture (teks README, daftar file, penghitung commit).
 - **Belum dibuktikan:** edit network vector langsung di UI Figma (drag
   vertex) dan paste payload `VECTOR` di Figma Web.
+
+## 2026-12-31 - Frame viewport + prototype scroll + fixed/sticky (v0.6.0): 3 fixed, sticky flag, Present scroll
+
+Tujuan: capture halaman penuh berakhir di Figma sebagai frame seukuran
+viewport yang bisa di-scroll di Present, bukan satu frame sangat tinggi.
+`position: fixed` jadi anak fixed Figma, `position: sticky` ditandai. Semua
+paste di file scratch `Untitled` baru (Drafts/Free); file tim `PBL` dan
+`UAS - Indra Pramudya` tidak disentuh. Tidak ada konten halaman yang disalin
+ke catatan ini - hanya angka.
+
+- **Fixture dashboard (headless Chrome, 1247 x 704 CSS, inner 1262 x 704,
+  scrollHeight 1217):** 104 elemen, 70 teks, 172 `nodeChanges` (DOCUMENT 1,
+  CANVAS 1, FRAME 100, TEXT 70), 1482 blob. Root `body` 1247 x 704, fill
+  `#f3f5f8`, `scrollDirection` VERTICAL, `frameMaskDisabled` false
+  (Clip content on). Anak: `div.main` (240,0 1007 x 1216.63; berisi
+  `div#subhead` 0,56 1007 x 44 sticky + `div.content` 820 x 1116.63),
+  `div#sidebar` (0,0 240 x 704), `div#topbar` (240,0 1007 x 56), `div#fab`
+  (1159,616 56 x 56).
+- **Paste pertama gagal (semua posisi `!`):** Figma me-re-index sibling yang
+  posisinya sama dan memindahkan anak pertama (`div.main`) ke puncak
+  tumpukan. Copy-back: posisi ` ~`, ` ~O`, ` ~f`, `!`; `div#sidebar`,
+  `div#topbar`, `div#fab` kembali `SCROLLS`; sticky tetap
+  `STICKY_SCROLLS`. Toggle manual "Fix position when scrolling" pada topbar
+  memindahkannya ke posisi `"` dan menulis
+  `FIXED_WHEN_CHILD_OF_SCROLLING_FRAME`; tidak ada `fixedChildrenDivider`
+  yang ditulis Figma Desktop.
+- **Perbaikan urutan:** `position_key(index, count)` di
+  `crates/core/src/scene/mod.rs` - kunci sibling unik base 94 atas `!`..`~`,
+  lebar tetap per parent (1 digit <= 94 anak, 2 digit di atasnya: indeks 0 ->
+  `!!`, 93 -> `!~`, 94 -> `"!`, 95 -> `""`). Canvas tetap `"!"`.
+- **Paste + copy-back setelah fix:** 173 `nodeChanges` (FRAME 100, TEXT 70,
+  blob 69), posisi dipertahankan persis (`!!"`..`!!%` di root, `!!"`/`!!#` di
+  `div.main`), root scroll VERTICAL + `frameMaskDisabled` false,
+  `div#sidebar`/`div#topbar`/`div#fab` `FIXED_WHEN_CHILD_OF_SCROLLING_FRAME`,
+  `div#subhead` `STICKY_SCROLLS`, tanpa `fixedChildrenDivider`.
+- **UI:** panel Layers `body` menampilkan bagian FIXED (`div#fab`,
+  `div#topbar`, `div#sidebar`) dan SCROLLS (`div.main`); panel Design
+  menampilkan Clip content checked, W 1247, H 704, fill `F3F5F8`; tab
+  Prototype Scroll overflow: Vertical. Bukti:
+  `docs/assets/dashboard-viewport-figma.png`.
+- **Present:** 12 tick roda mouse menggulir ke item 7-14 dan kartu penutup;
+  sidebar, topbar dan tombol FAB tetap di tempat. Sticky subhead tidak
+  terlihat di bawah topbar fixed (hanya flag; Figma tidak punya offset `top`
+  untuk sticky). Bukti: `docs/assets/dashboard-viewport-proto.png`.
+- **GitHub live (`github.com/aindragt/CodeToFrame`, Chrome 159, profil uji
+  `iconcheck` `--force-device-scale-factor=1 --window-size=1280,900`,
+  shortcut asli `Ctrl+Shift+E`):** viewport 1249 x 805 (inner 1264 x 805,
+  scrollHeight 10014); 1236 `nodeChanges` = 1234 layer (FRAME 755,
+  ROUNDED_RECTANGLE 31, VECTOR 54, TEXT 394), 15 fill IMAGE (15 hash unik),
+  674 fill solid, 90 stroke, 12 efek, 16.195 karakter teks, font Inter
+  Regular 324 / Medium 12 / SemiBold 57 / Bold 1, 14.063 blob; 54/54 network
+  vector valid (61.120 byte blob, 36 region lebih dari satu loop). Root
+  `body.logged-out` 1249 x 805, scroll VERTICAL, `frameMaskDisabled` false,
+  satu anak `div.logged-out`; `div.Box_3__Na7qEQ` (kotak commit terbaru)
+  `STICKY_SCROLLS`; tidak ada anak fixed. Paste scratch + copy-back: 1237
+  `nodeChanges`, jumlah layer sama, scroll + sticky dipertahankan, tanpa
+  `fixedChildrenDivider`. Bukti: `docs/assets/github-viewport-figma.png`.
+  Chrome uji dimatikan; Chrome pengguna (pid 1924, "Mudra Router", profil
+  "Profile 2") tidak disentuh.
+- **Dokumentasi:** `docs/releases/v0.6.0.md`, `docs/VERIFICATION.md` (baris
+  matriks + bagian "Viewport frame, scrolling, fixed and sticky (v0.6.0)"),
+  `docs/ARCHITECTURE.md`, `docs/TODO.md`, `README.md`.
+- **Belum dibuktikan:** offset sticky (Figma tidak punya CSS `top` untuk
+  sticky), scroll horizontal / dua sumbu di Present (hanya tes konverter dan
+  assertion payload), fixed di dalam ancestor ber-transform / filter /
+  contain / `will-change` (tidak di-hoist), dan Figma Web dengan payload yang
+  scroll.
