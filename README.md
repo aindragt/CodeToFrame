@@ -11,14 +11,14 @@
 
 <p align="center">
   <a href="https://github.com/aindragt/CodeToFrame/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/aindragt/CodeToFrame?label=release&color=1e6f50"></a>
+  <a href="extension/manifest.json"><img alt="Version" src="https://img.shields.io/github/package-json/v/aindragt/CodeToFrame?label=version&color=d9730d"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-007ec6"></a>
   <a href="https://github.com/aindragt/CodeToFrame/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/aindragt/CodeToFrame/actions/workflows/ci.yml/badge.svg?branch=main"></a>
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-1e6f50"></a>
-  <a href="extension/manifest.json"><img alt="Version" src="https://img.shields.io/github/package-json/v/aindragt/CodeToFrame?label=version&color=1e6f50"></a>
-  <img alt="Platform: Chrome / Chromium desktop" src="https://img.shields.io/badge/platform-Chrome%20%2F%20Chromium%20desktop-1e6f50">
-  <img alt="Figma schema: v110" src="https://img.shields.io/badge/Figma%20schema-v110-1e6f50">
-  <img alt="Engine: Rust → WebAssembly" src="https://img.shields.io/badge/engine-Rust%20%E2%86%92%20WebAssembly-1e6f50">
-  <img alt="Privacy: local only, no server" src="https://img.shields.io/badge/privacy-local%20only%2C%20no%20server-1e6f50">
-  <a href="https://github.com/aindragt/CodeToFrame/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/aindragt/CodeToFrame?color=1e6f50"></a>
+  <img alt="Platform: Chrome / Chromium desktop" src="https://img.shields.io/badge/platform-Chrome%20%2F%20Chromium%20desktop-546e7a">
+  <img alt="Figma schema: v110" src="https://img.shields.io/badge/Figma%20schema-v110-6f42c1">
+  <img alt="Engine: Rust → WebAssembly" src="https://img.shields.io/badge/engine-Rust%20%E2%86%92%20WebAssembly-b7410e">
+  <img alt="Privacy: local only, no server" src="https://img.shields.io/badge/privacy-local%20only%2C%20no%20server-0f766e">
+  <a href="https://github.com/aindragt/CodeToFrame/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/aindragt/CodeToFrame?color=bf8700"></a>
 </p>
 
 CodeToFrame is a Chrome extension backed by a Rust engine compiled to
@@ -30,78 +30,78 @@ images — and writes them to the clipboard in Figma's own paste format. Press
 No Figma plugin, no CodeToFrame account, no server, no upload. Everything runs
 locally in your browser.
 
-## Quick start
+## ⚡ Quick start
 
-1. **Install** — download the `codetoframe-extension-*.zip` asset from the
+1. 📥 **Install** — download the `codetoframe-extension-*.zip` asset from the
    [latest release](https://github.com/aindragt/CodeToFrame/releases/latest),
    unzip it, open `chrome://extensions`, turn on **Developer mode** and click
-   **Load unpacked** on the unzipped folder ([details](#installation)).
-2. **Capture** — open any page and press `Ctrl+Shift+E`, or click the
+   **Load unpacked** on the unzipped folder ([details](#-installation)).
+2. 🎯 **Capture** — open any page and press `Ctrl+Shift+E`, or click the
    CodeToFrame toolbar icon and press **Capture this page**
-   ([details](#usage)).
-3. **Paste** — in Figma Desktop or on `figma.com`, click the canvas and press
+   ([details](#-usage)).
+3. 📋 **Paste** — in Figma Desktop or on `figma.com`, click the canvas and press
    `Ctrl+V`. The page lands as editable layers in a viewport-sized frame;
    select it and press **Present** to scroll the page inside it.
 
-## Table of contents
+## 📑 Table of contents
 
-- [Quick start](#quick-start)
-- [Why CodeToFrame](#why-codetoframe)
-- [Features](#features)
-- [Release highlights](#release-highlights)
-- [How it works](#how-it-works)
-- [Installation](#installation)
-- [Usage](#usage)
-- [Known limitations](#known-limitations)
-- [FAQ](#faq)
-- [Development](#development)
-- [Permissions & privacy](#permissions--privacy)
-- [Documentation](#documentation)
-- [License](#license)
+- [⚡ Quick start](#-quick-start)
+- [💡 Why CodeToFrame](#-why-codetoframe)
+- [🧰 Features](#-features)
+- [🚀 Release highlights](#-release-highlights)
+- [🔄 How it works](#-how-it-works)
+- [📦 Installation](#-installation)
+- [📋 Usage](#-usage)
+- [🚧 Known limitations](#-known-limitations)
+- [💬 FAQ](#-faq)
+- [🔧 Development](#-development)
+- [🔒 Permissions & privacy](#-permissions--privacy)
+- [📚 Documentation](#-documentation)
+- [📄 License](#-license)
 
-## Why CodeToFrame
+## 💡 Why CodeToFrame
 
-- **Editable layers, not a screenshot.** Every box becomes a `FRAME` or
+- 🧱 **Editable layers, not a screenshot.** Every box becomes a `FRAME` or
   `RECTANGLE`, every text block a `TEXT` layer with real glyph outlines, every
   image an image fill — select, edit and restyle the result in Figma.
-- **The page's own fonts.** `@font-face` faces are matched by family, weight,
+- 🔤 **The page's own fonts.** `@font-face` faces are matched by family, weight,
   style and `unicode-range` — including variable fonts, declared italics and
   kerning — instead of replacing everything with one fallback font.
-- **CSS-faithful paint.** Linear, radial, conic and repeating gradients, drop
+- 🎨 **CSS-faithful paint.** Linear, radial, conic and repeating gradients, drop
   and inset shadows, dashed/dotted/per-side borders, mixed-colour, `double` and
   `outline` borders, multi-layer backgrounds, pseudo-element text and badges,
   and images with `object-fit` / `background-size`.
-- **Icons and logos.** Simple inline `<svg>` icons become editable `VECTOR`
+- 🧩 **Icons and logos.** Simple inline `<svg>` icons become editable `VECTOR`
   layers; complex SVGs (gradients, `<use>`, masks, filters, text,
   rotation/skew, opacity) are rasterised sharply at 4x their CSS box as image
   fills.
-- **A desktop-sized frame that scrolls.** A whole page lands as a
+- 📜 **A desktop-sized frame that scrolls.** A whole page lands as a
   browser-viewport frame with Figma prototype scrolling turned on, so
   **Present** scrolls the page inside it while `position: fixed` bars stay
   fixed.
-- **Nothing to install in Figma, nothing uploaded.** No plugin, no Figma
+- 🔐 **Nothing to install in Figma, nothing uploaded.** No plugin, no Figma
   account, no server: conversion runs inside the tab and in a local WASM
   engine, and fonts and images are fetched without credentials and embedded in
   the payload.
 
-## Features
+## 🧰 Features
 
 | Area | What gets converted |
 |---|---|
-| **Layers & layout** | Nested `FRAME` / `RECTANGLE` layers with fills, fill alpha / CSS opacity and corner radius; solid, dashed, dotted and per-side borders as strokes; mixed-colour, `double`, `groove`/`ridge`/`inset`/`outset` and `outline` borders as bar layers; `::before` / `::after` pseudo-element boxes and inline generated text |
-| **Viewport & scrolling** | Whole-page captures framed at the browser viewport (`documentElement.clientWidth x clientHeight`) with the overflow set as Figma prototype scrolling — vertical, horizontal or both, Clip content on; `position: fixed` bars become Figma fixed children that stay still while the content scrolls; `position: sticky` elements are flagged sticky |
-| **Text** | Real glyph outlines; TrueType, CFF/OTF (plain and CID-keyed), `.ttc`, WOFF, WOFF2 and variable `wght` fonts; page `@font-face` matching (weight ranges, declared italics, `unicode-range`, same-origin and CORS CSS); GPOS kerning; Inter Regular/Medium/SemiBold/Bold fallback; multi-line wrapping; `<br>`; `white-space: pre` / `pre-wrap` / `pre-line`; left/center/right alignment; inline words kept in one text block |
-| **Gradients** | `linear-gradient`, `radial-gradient`, `conic-gradient` and the `repeating-*` forms, any stops and per-stop alpha, colour hints, `in <colour-space>` interpolation across 16 CSS colour spaces |
-| **Vectors** | Simple inline `<svg>` (solid fill/stroke `path`, `rect`, `circle`, `ellipse`, `line`, `polygon`, `polyline`, translated or scaled `<g>`) becomes editable `VECTOR` nodes with a vector network: straight and cubic segments, filled regions, even-odd holes, strokes with caps, joins and dash patterns |
-| **Images** | `<img>`, CSS `background-image` and `content: url()`: PNG, JPEG, WebP, GIF, `data:` URLs and rasterised SVG; complex inline `<svg>` rasterised at 4x with computed styles, `currentColor`, `<use>` symbols and `url(#id)` gradients; `object-fit` / `background-size` (stretch, fit, cover, tile) |
-| **Effects** | Drop shadows, multiple shadows and inset shadows from `box-shadow` |
+| 🧱 **Layers & layout** | Nested `FRAME` / `RECTANGLE` layers with fills, fill alpha / CSS opacity and corner radius; solid, dashed, dotted and per-side borders as strokes; mixed-colour, `double`, `groove`/`ridge`/`inset`/`outset` and `outline` borders as bar layers; `::before` / `::after` pseudo-element boxes and inline generated text |
+| 📜 **Viewport & scrolling** | Whole-page captures framed at the browser viewport (`documentElement.clientWidth x clientHeight`) with the overflow set as Figma prototype scrolling — vertical, horizontal or both, Clip content on; `position: fixed` bars become Figma fixed children that stay still while the content scrolls; `position: sticky` elements are flagged sticky |
+| 🔤 **Text** | Real glyph outlines; TrueType, CFF/OTF (plain and CID-keyed), `.ttc`, WOFF, WOFF2 and variable `wght` fonts; page `@font-face` matching (weight ranges, declared italics, `unicode-range`, same-origin and CORS CSS); GPOS kerning; Inter Regular/Medium/SemiBold/Bold fallback; multi-line wrapping; `<br>`; `white-space: pre` / `pre-wrap` / `pre-line`; left/center/right alignment; inline words kept in one text block |
+| 🌈 **Gradients** | `linear-gradient`, `radial-gradient`, `conic-gradient` and the `repeating-*` forms, any stops and per-stop alpha, colour hints, `in <colour-space>` interpolation across 16 CSS colour spaces |
+| 📐 **Vectors** | Simple inline `<svg>` (solid fill/stroke `path`, `rect`, `circle`, `ellipse`, `line`, `polygon`, `polyline`, translated or scaled `<g>`) becomes editable `VECTOR` nodes with a vector network: straight and cubic segments, filled regions, even-odd holes, strokes with caps, joins and dash patterns |
+| 📷 **Images** | `<img>`, CSS `background-image` and `content: url()`: PNG, JPEG, WebP, GIF, `data:` URLs and rasterised SVG; complex inline `<svg>` rasterised at 4x with computed styles, `currentColor`, `<use>` symbols and `url(#id)` gradients; `object-fit` / `background-size` (stretch, fit, cover, tile) |
+| 💫 **Effects** | Drop shadows, multiple shadows and inset shadows from `box-shadow` |
 
 Every item above was pasted into Figma Desktop and verified against the scene
 JSON, the clipboard copy-back and — for visual features — Chrome's pixels; Figma
 in the browser (`figma.com`) was spot-checked with the real extension.
 Measurements and edge cases are in [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
-## Release highlights
+## 🚀 Release highlights
 
 ### v0.6.0 — Viewport frame with prototype scrolling
 
@@ -112,11 +112,11 @@ become Figma fixed children (the **FIXED** section in the Layers panel) and
 stay in place while the content scrolls; `position: sticky` elements are
 flagged sticky.
 
-- **Dashboard fixture** (1247 x 704, 14 rows): Present scrolled to the last
+- 📊 **Dashboard fixture** (1247 x 704, 14 rows): Present scrolled to the last
   rows and the closing card while the fixed sidebar, top bar and floating
   button stayed put; paste + copy-back kept `scrollDirection: VERTICAL`, the
   three fixed children and the sticky sub-heading.
-- **Live GitHub page** (`github.com/aindragt/CodeToFrame`): captured as a
+- 🌐 **Live GitHub page** (`github.com/aindragt/CodeToFrame`): captured as a
   1249 x 805 frame (`scrollDirection: VERTICAL`, 1234 layers, 54 `VECTOR`),
   with the scroll direction and sticky box preserved through paste and
   copy-back.
@@ -133,22 +133,23 @@ releases: [v0.5.1](docs/releases/v0.5.1.md) · [v0.5.0](docs/releases/v0.5.0.md)
 [v0.3.2](docs/releases/v0.3.2.md) · [v0.3.1](docs/releases/v0.3.1.md) ·
 [v0.3.0](docs/releases/v0.3.0.md)
 
-## How it works
+## 🔄 How it works
 
 ![CodeToFrame architecture: Chrome tab → CodeToFrame extension (content script + Rust/WASM engine) → clipboard → Figma Desktop](docs/assets/architecture.svg)
 
-1. **Capture** — the content script reads the rendered DOM and computed styles,
-   resolves `@font-face` rules and fetches the referenced fonts and images.
-2. **Convert** — the Rust/WASM engine lays out text with real font metrics and
-   kerning, draws glyph outlines and encodes the scene as a `fig-kiwi` payload in
-   Figma's clipboard format.
-3. **Paste** — `Ctrl+V` in Figma Desktop or in a design file on `figma.com`
+1. 🔍 **Capture** — the content script reads the rendered DOM and computed
+   styles, resolves `@font-face` rules and fetches the referenced fonts and
+   images.
+2. 🧮 **Convert** — the Rust/WASM engine lays out text with real font metrics
+   and kerning, draws glyph outlines and encodes the scene as a `fig-kiwi`
+   payload in Figma's clipboard format.
+3. 📋 **Paste** — `Ctrl+V` in Figma Desktop or in a design file on `figma.com`
    turns the clipboard payload into native layers.
 
 Design notes and the reverse-engineered details are in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-## Installation
+## 📦 Installation
 
 ### Option A — Install from a release (recommended)
 
@@ -190,7 +191,7 @@ are picked up.
   [issue #1](https://github.com/aindragt/CodeToFrame/issues/1)); load the
   extension unpacked as above.
 
-## Usage
+## 📋 Usage
 
 1. Open the page you want to copy.
 2. Trigger a capture in one of three ways:
@@ -204,17 +205,18 @@ are picked up.
 
 **Good to know**
 
-- Chrome does not allow extensions to run on `chrome://`, `chrome-extension://`,
-  `devtools://`, `edge://`, `about:` and Chrome Web Store pages.
-- CodeToFrame captures what the page renders: content that is off-screen or not
-  yet loaded in a virtualised list is not included, and hidden subtrees
+- 🚫 Chrome does not allow extensions to run on `chrome://`,
+  `chrome-extension://`, `devtools://`, `edge://`, `about:` and Chrome Web
+  Store pages.
+- 👀 CodeToFrame captures what the page renders: content that is off-screen or
+  not yet loaded in a virtualised list is not included, and hidden subtrees
   (`display:none`, `visibility:hidden`, `opacity:0`, `sr-only` labels) are
   skipped.
-- Large pages are capped at 2000 elements and 48 levels deep; the popup shows a
-  **Hasil terpotong** (truncated) warning when the cap is hit. More edge cases
-  are in [Known limitations](#known-limitations).
+- 📏 Large pages are capped at 2000 elements and 48 levels deep; the popup shows
+  a **Hasil terpotong** (truncated) warning when the cap is hit. More edge
+  cases are in [Known limitations](#-known-limitations).
 
-## Known limitations
+## 🚧 Known limitations
 
 - **Fonts.** One face per text node: lines that need several faces (mixed
   scripts) are not split per character, missing characters are dropped with a
@@ -262,7 +264,7 @@ are picked up.
 The full list with measured tolerances is in
 [docs/VERIFICATION.md](docs/VERIFICATION.md#detailed-limits-and-measured-edges).
 
-## FAQ
+## 💬 FAQ
 
 **Is there a Figma plugin to install?**
 No. CodeToFrame writes Figma's own clipboard format, so `Ctrl+V` on a Figma
@@ -285,9 +287,9 @@ and operating systems have not been tested.
 
 **Is it on the Chrome Web Store?**
 Not yet — tracked in [issue #1](https://github.com/aindragt/CodeToFrame/issues/1).
-Install the release zip unpacked as described in [Installation](#installation).
+Install the release zip unpacked as described in [Installation](#-installation).
 
-## Development
+## 🔧 Development
 
 ```bash
 npm run build      # build wasm into extension/codeframe_core.wasm
@@ -301,7 +303,7 @@ a temporary Chrome profile, triggers both the OS-level `Ctrl+Shift+E` shortcut
 and the popup button, and decodes the resulting clipboard payload. See
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#build-and-test) for details.
 
-## Permissions & privacy
+## 🔒 Permissions & privacy
 
 - `clipboardWrite` — write the generated Figma payload to the clipboard.
 - `activeTab` + `scripting` — inject the content script into the active tab only
@@ -311,23 +313,23 @@ and the popup button, and decodes the resulting clipboard payload. See
 - `web_accessible_resources` is limited to `codeframe_core.wasm`, so the injected
   script can load the engine; it grants no host access.
 
-## Documentation
+## 📚 Documentation
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — pipeline, engine design and why
-  it is built this way
-- [docs/VERIFICATION.md](docs/VERIFICATION.md) — feature verification matrix,
+- 🧭 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — pipeline, engine design and
+  why it is built this way
+- ✅ [docs/VERIFICATION.md](docs/VERIFICATION.md) — feature verification matrix,
   measurements and detailed limits
-- [docs/VECTOR-NODES.md](docs/VECTOR-NODES.md) — `VECTOR` node schema,
+- 🔷 [docs/VECTOR-NODES.md](docs/VECTOR-NODES.md) — `VECTOR` node schema,
   `vectorNetworkBlob` wire format and the Figma Desktop paste proof
-- [docs/brand/README.md](docs/brand/README.md) — logo files, colour palette and
-  usage rules
-- [docs/TODO.md](docs/TODO.md) — open follow-ups
-- [spikes/clipboard-dump/STATUS-PASTE.md](spikes/clipboard-dump/STATUS-PASTE.md)
+- 🎨 [docs/brand/README.md](docs/brand/README.md) — logo files, colour palette
+  and usage rules
+- 📝 [docs/TODO.md](docs/TODO.md) — open follow-ups
+- 🧾 [spikes/clipboard-dump/STATUS-PASTE.md](spikes/clipboard-dump/STATUS-PASTE.md)
   — raw proof log from Figma Desktop and Figma in the browser
-- Release notes — [v0.6.0](docs/releases/v0.6.0.md) (latest) and every older
+- 📌 Release notes — [v0.6.0](docs/releases/v0.6.0.md) (latest) and every older
   release in [docs/releases/](docs/releases/)
 
-## License
+## 📄 License
 
 CodeToFrame is released under the [MIT License](LICENSE).
 
