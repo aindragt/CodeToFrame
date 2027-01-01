@@ -4412,7 +4412,11 @@ function sceneFromElement(root, options = {}) {
       ) {
         const value = el.value || "";
         if (value) {
-          inputText = { characters: value, placeholder: false };
+          // Passwords are painted as bullets and must never enter the payload.
+          inputText = {
+            characters: type === "password" ? "\u2022".repeat(value.length) : value,
+            placeholder: false,
+          };
         } else {
           const placeholder = el.getAttribute("placeholder") || "";
           if (placeholder) inputText = { characters: placeholder, placeholder: true };

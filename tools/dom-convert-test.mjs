@@ -151,6 +151,7 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
     <div id="sprite" style="width: 10px; height: 10px; background-image: url('/sprite.png'); background-size: 20px 10px; background-position: -10px 0; background-repeat: no-repeat;"></div>
     <div id="strip" style="width: 60px; height: 20px; background-image: url('/strip.png'); background-size: 1px 4px; background-position: 50% 100%; background-repeat: repeat-x;"></div>
     <input id="searchinp" type="text" placeholder="Search this site" style="width: 170px; height: 24px; padding: 4px 0 0 12px; border: 0; background: #ffffff; font: 10px Arial; color: #787878;">
+    <input id="pwinp" type="password" value="hunter2" style="width: 120px; height: 24px; padding: 4px 0 0 12px; border: 0; background: #ffffff; font: 10px Arial; color: #111111;">
     <input id="goimg" type="image" src="/sprite.png" style="width: 20px; height: 10px; border: 0; padding: 0;">
   </div>
   <p id="fvar400" class="fontrow" style="font-family: 'PageVar', sans-serif; font-weight: 400;">AVToea.</p>
@@ -1159,6 +1160,13 @@ try {
   const ph = searchinp && searchinp.children && searchinp.children[0] && searchinp.children[0].text;
   assert(ph && ph.characters === "Search this site" && ph.size === 10 && ph.x === 12 && ph.y === 10,
     `input placeholder text: ${JSON.stringify(ph)}`);
+  // Password inputs mask their value as bullets and never ship the characters.
+  const pwinp = byChildName("input#pwinp");
+  const pw = pwinp && pwinp.children && pwinp.children[0] && pwinp.children[0].text;
+  assert(pw && pw.characters === "\u2022\u2022\u2022\u2022\u2022\u2022\u2022" && pw.size === 10,
+    `password input must be masked: ${JSON.stringify(pw)}`);
+  assert(!JSON.stringify(results.imgs).includes("hunter2"),
+    "password value must not appear in the scene");
   assert(results.imgStats.images === 10 && results.imgStats.imagesSkipped === 1,
     `image stats: ${JSON.stringify(results.imgStats)}`);
   assert(results.imgs.images[pixelHash] === PIXEL_PNG.toString("base64") &&
