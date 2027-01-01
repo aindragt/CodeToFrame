@@ -68,6 +68,11 @@ pub struct TextSpec {
     /// instance, e.g. Google's "Source Sans 3 ExtraLight" variable file used
     /// at weight 400).
     pub label: Option<FontLabel>,
+    /// Extra advance added after every glyph (CSS `letter-spacing`, px).
+    pub letter_spacing: f32,
+    /// CSS `text-decoration-line` flags; Figma draws the decoration itself.
+    pub underline: bool,
+    pub strikethrough: bool,
     /// Position inside a scrolling frame (fixed / sticky / scrolls).
     pub scroll_behavior: ScrollBehavior,
 }
@@ -101,8 +106,26 @@ impl TextSpec {
             font: FontSource::TrueTypeBytes(font_bytes),
             axis_weight: None,
             label: None,
+            letter_spacing: 0.0,
+            underline: false,
+            strikethrough: false,
             scroll_behavior: ScrollBehavior::Scrolls,
         }
+    }
+
+    pub fn letter_spacing(mut self, px: f32) -> Self {
+        self.letter_spacing = px;
+        self
+    }
+
+    pub fn underline(mut self, on: bool) -> Self {
+        self.underline = on;
+        self
+    }
+
+    pub fn strikethrough(mut self, on: bool) -> Self {
+        self.strikethrough = on;
+        self
     }
 
     pub fn scroll_behavior(mut self, behavior: ScrollBehavior) -> Self {
@@ -223,7 +246,7 @@ pub fn layout(spec: &TextSpec, blobs: &mut Vec<Vec<u8>>) -> Result<Layout, Error
         gids.push(gid);
         let em = gid.map(|g| font.advance_width(g) / upm).unwrap_or(0.0);
         advance_em.push(em);
-        advance.push(em * spec.size);
+        advance.push(em * spec.size + spec.letter_spacing);
 
         let prev = if i > 0 { gids[i - 1] } else { None };
         let k = match (prev, gid) {

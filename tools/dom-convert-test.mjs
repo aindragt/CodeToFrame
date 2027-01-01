@@ -9,6 +9,7 @@ import http from "node:http";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -147,6 +148,10 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
     <div id="bgtile" style="width: 120px; height: 60px; background-image: url('/pixel.png');"></div>
     <div id="bgstretch" style="width: 120px; height: 60px; background-image: url('/pixel.png'); background-size: 100% 100%; background-repeat: no-repeat;"></div>
     <div id="bgstack" style="width: 120px; height: 60px; background-color: #102030; background-image: linear-gradient(to right, rgba(255,0,0,0.5), rgba(0,0,255,0.5)), url('/pixel.png'); background-size: 100% 100%, contain; background-repeat: no-repeat;"></div>
+    <div id="sprite" style="width: 10px; height: 10px; background-image: url('/sprite.png'); background-size: 20px 10px; background-position: -10px 0; background-repeat: no-repeat;"></div>
+    <div id="strip" style="width: 60px; height: 20px; background-image: url('/strip.png'); background-size: 1px 4px; background-position: 50% 100%; background-repeat: repeat-x;"></div>
+    <input id="searchinp" type="text" placeholder="Search this site" style="width: 170px; height: 24px; padding: 4px 0 0 12px; border: 0; background: #ffffff; font: 10px Arial; color: #787878;">
+    <input id="goimg" type="image" src="/sprite.png" style="width: 20px; height: 10px; border: 0; padding: 0;">
   </div>
   <p id="fvar400" class="fontrow" style="font-family: 'PageVar', sans-serif; font-weight: 400;">AVToea.</p>
   <p id="fvar700" class="fontrow" style="font-family: 'PageVar', sans-serif; font-weight: 700;">AVToea.</p>
@@ -162,6 +167,7 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
   <div id="pseudowrap"><div id="pseudohost" class="pseudohost"></div></div>
   <div id="badgewrap"><div id="badgep" class="badgep" data-label="Beta"></div></div>
   <p id="quotep" class="quotep" style="margin: 0;">Hello</p>
+  <p id="lsdeco" style="margin: 0; letter-spacing: 1.5px; text-decoration: underline;">Tracked</p>
   <p id="brtext" style="width: 260px; margin: 0;">First line<br>Second line<br><br>After gap</p>
   <div id="prewrap" style="width: 300px;"><pre id="pretext" style="margin: 0; font: 13px/1.4 monospace;">  two spaces
 second line
@@ -200,6 +206,54 @@ const PIXEL_PNG = Buffer.from(
   "base64"
 );
 
+const crcTable = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+const crc32 = (buf) => {
+  let c = 0xffffffff;
+  for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+};
+const pngChunk = (type, data) => {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const td = Buffer.concat([Buffer.from(type, "ascii"), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(td));
+  return Buffer.concat([len, td, crc]);
+};
+// Minimal RGBA PNG encoder so fixtures can be multi-pixel (sprites, strips).
+const makePng = (w, h, rgbaAt) => {
+  const raw = Buffer.alloc((w * 4 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const [r, g, b, a] = rgbaAt(x, y);
+      const o = y * (w * 4 + 1) + 1 + x * 4;
+      raw[o] = r; raw[o + 1] = g; raw[o + 2] = b; raw[o + 3] = a;
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; ihdr[9] = 6;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", zlib.deflateSync(raw)),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+};
+// 20x10 sprite sheet: left half red, right half blue.
+const SPRITE_PNG = makePng(20, 10, (x) => (x < 10 ? [255, 0, 0, 255] : [0, 0, 255, 255]));
+// 1x4 green strip (the "1px gradient pinned to the bottom" shape).
+const STRIP_PNG = makePng(1, 4, () => [0, 128, 0, 255]);
+
 // 16x16 SVG (green square) for the external-SVG crispness test.
 const ICON_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><rect width="16" height="16" fill="#00aa00"/></svg>';
@@ -211,6 +265,16 @@ const server = http.createServer((req, res) => {
   if (req.url === "/pixel.png") {
     res.writeHead(200, { "content-type": "image/png" });
     res.end(PIXEL_PNG);
+    return;
+  }
+  if (req.url === "/sprite.png") {
+    res.writeHead(200, { "content-type": "image/png" });
+    res.end(SPRITE_PNG);
+    return;
+  }
+  if (req.url === "/strip.png") {
+    res.writeHead(200, { "content-type": "image/png" });
+    res.end(STRIP_PNG);
     return;
   }
   if (req.url === "/icon.svg") {
@@ -388,6 +452,28 @@ try {
     const smallPage = await withFrame('<!doctype html><body style="margin:0;background:#fafafa"><p>Short</p></body>');
     const widePage = await withFrame('<!doctype html><body style="margin:0"><div style="width:700px;height:50px;background:#00aa00"></div></body>');
     const bothPage = await withFrame('<!doctype html><body style="margin:0"><div style="width:700px;height:900px;background:#00aa00"></div></body>');
+    const imgKids = imgs.scene.elements[0].frame.children;
+    const imgNode = (n) => imgKids.map((c) => c.rect || c.frame).find((k) => k && k.name === n);
+    const sampleLayer = async (layer) => {
+      const img = new Image();
+      await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = "data:image/png;base64," + imgs.scene.images[layer.hash]; });
+      const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
+      const ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0);
+      const d = ctx.getImageData(Math.floor(img.width / 4), Math.floor(img.height / 2), 1, 1).data;
+      return { w: img.width, h: img.height, rgba: [d[0], d[1], d[2], d[3]] };
+    };
+    const firstRect = (node) => node && node.children && node.children[0] && node.children[0].rect;
+    const spriteRect = firstRect(imgNode("div#sprite"));
+    const stripRect = firstRect(imgNode("div#strip"));
+    const goimgNode = imgNode("input#goimg");
+    const imgExtra = {
+      spriteRect,
+      stripRect,
+      goimgLayer: goimgNode && goimgNode.layers ? goimgNode.layers[0] : null,
+      spriteSample: spriteRect ? await sampleLayer(spriteRect.layers[0]) : null,
+      stripSample: stripRect ? await sampleLayer(stripRect.layers[0]) : null,
+      goimgSample: goimgNode && goimgNode.layers ? await sampleLayer(goimgNode.layers[0]) : null,
+    };
     return {
       bodyView: {
         scene: bodyView.scene,
@@ -409,6 +495,7 @@ try {
       pseudowrap: grab("#pseudowrap"),
       badgewrap: grab("#badgewrap"),
       quotep: grab("#quotep"),
+      lsdeco: grab("#lsdeco"),
       brtext: grab("#brtext"),
       prewrap: grab("#prewrap"),
       trunc: { elements: trunc.stats.elements, truncated: trunc.stats.truncated },
@@ -474,6 +561,7 @@ try {
       csConic: grab("#cs-conic"),
       gradmulti: grab("#gradmulti"),
       imgs: imgs.scene,
+      imgExtra,
       imgStats: imgs.stats,
       sha1abc: win.CodeToFrame.sha1Hex(new TextEncoder().encode("abc")),
       all: texts,
@@ -1043,10 +1131,49 @@ try {
   assert(bgstack && bgstack.fill === "#102030" && bgstack.layers.length === 2 &&
     bgstack.layers[0].kind === "linear" && bgstack.layers[1].kind === "image" && bgstack.layers[1].mode === "FIT",
     `multi-layer background (CSS order kept): ${JSON.stringify(bgstack)}`);
-  assert(results.imgStats.images === 7 && results.imgStats.imagesSkipped === 1,
+  // Positioned sprites are cut out of the sheet (background-position), not
+  // stretched as a whole: #sprite shows the right (blue) half of /sprite.png.
+  const spriteHash = crypto.createHash("sha1").update(SPRITE_PNG).digest("hex");
+  const stripHash = crypto.createHash("sha1").update(STRIP_PNG).digest("hex");
+  const ex = results.imgExtra;
+  assert(ex.spriteRect && ex.spriteRect.width === 10 && ex.spriteRect.height === 10 &&
+    ex.spriteRect.layers[0].kind === "image" && ex.spriteRect.layers[0].width === 10 && ex.spriteRect.layers[0].height === 10 &&
+    ex.spriteRect.layers[0].mode === "FILL" && ex.spriteRect.layers[0].hash !== spriteHash,
+    `sprite crop rect: ${JSON.stringify(ex.spriteRect)}`);
+  assert(ex.spriteSample && ex.spriteSample.w === 10 && ex.spriteSample.h === 10 &&
+    ex.spriteSample.rgba[0] === 0 && ex.spriteSample.rgba[2] === 255,
+    `sprite crop must show the right (blue) half: ${JSON.stringify(ex.spriteSample)}`);
+  // repeat-x with a pinned position becomes a strip rect along the bottom edge.
+  assert(ex.stripRect && ex.stripRect.x === 0 && ex.stripRect.y === 16 && ex.stripRect.width === 60 && ex.stripRect.height === 4 &&
+    ex.stripRect.layers[0].hash === stripHash && ex.stripRect.layers[0].width === 1 && ex.stripRect.layers[0].height === 4 &&
+    ex.stripRect.layers[0].mode === "TILE",
+    `repeat-x strip rect: ${JSON.stringify(ex.stripRect)}`);
+  // <input type=image> paints its src like an <img>.
+  assert(ex.goimgLayer && ex.goimgLayer.kind === "image" && ex.goimgLayer.hash === spriteHash &&
+    ex.goimgLayer.width === 20 && ex.goimgLayer.height === 10 && ex.goimgLayer.mode === "STRETCH",
+    `input[type=image] layer: ${JSON.stringify(ex.goimgLayer)}`);
+  assert(ex.goimgSample && ex.goimgSample.w === 20 && ex.goimgSample.rgba[0] === 255 && ex.goimgSample.rgba[2] === 0,
+    `input[type=image] must be the whole red/blue sheet: ${JSON.stringify(ex.goimgSample)}`);
+  // <input> placeholder is painted as a text node at the padding box.
+  const searchinp = byChildName("input#searchinp");
+  const ph = searchinp && searchinp.children && searchinp.children[0] && searchinp.children[0].text;
+  assert(ph && ph.characters === "Search this site" && ph.size === 10 && ph.x === 12 && ph.y === 10,
+    `input placeholder text: ${JSON.stringify(ph)}`);
+  assert(results.imgStats.images === 10 && results.imgStats.imagesSkipped === 1,
     `image stats: ${JSON.stringify(results.imgStats)}`);
-  assert(Object.keys(results.imgs.images || {}).length === 1 && results.imgs.images[pixelHash] === PIXEL_PNG.toString("base64"),
-    `scene.images must carry the PNG bytes once: ${Object.keys(results.imgs.images || {})}`);
+  assert(results.imgs.images[pixelHash] === PIXEL_PNG.toString("base64") &&
+    results.imgs.images[spriteHash] === SPRITE_PNG.toString("base64") &&
+    results.imgs.images[stripHash] === STRIP_PNG.toString("base64") &&
+    Object.keys(results.imgs.images || {}).length === 4,
+    `scene.images must carry the source PNGs once plus the sprite crop: ${Object.keys(results.imgs.images || {})}`);
+
+  // CSS letter-spacing / text-decoration travel to the TEXT node.
+  const lsdecoText = (() => {
+    const walk = (el) => (el.text ? el.text : el.frame ? (el.frame.children || []).map(walk).find(Boolean) : null);
+    return results.lsdeco.elements.map(walk).find(Boolean);
+  })();
+  assert(lsdecoText && lsdecoText.letterSpacing === 1.5 && lsdecoText.underline === true,
+    `letter-spacing / underline not forwarded: ${JSON.stringify(lsdecoText)}`);
 
   // Page fonts: @font-face rules (same-origin CSSOM and a cross-origin sheet)
   // are matched by family, weight, style and unicode-range; only referenced
@@ -1118,7 +1245,7 @@ try {
   assert(results.fontFaces.some((f) => f.family === "CrossFont" && f.urls[0].endsWith("/fonts/cross-400.woff2")),
     `cross-origin relative url must resolve against the stylesheet: ${JSON.stringify(results.fontFaces)}`);
 
-  console.log("PASS dom-convert-test: inline text kept once, nested list kept, badge centered, baseline measured, shadows + linear gradients + background layers + images parsed, page @font-face matched (variable, static weights, italic, fallback, cross-origin), inline SVG rasterised (currentColor, <use> sprite, gradients), pseudo-elements, border bars/double/outline, <br> and pre text, 2000-node / 48-level limits");
+  console.log("PASS dom-convert-test: inline text kept once, nested list kept, badge centered, baseline measured, shadows + linear gradients + background layers + images parsed, sprite crops + repeat strips + input placeholder/image + letter-spacing, page @font-face matched (variable, static weights, italic, fallback, cross-origin), inline SVG rasterised (currentColor, <use> sprite, gradients), pseudo-elements, border bars/double/outline, <br> and pre text, 2000-node / 48-level limits");
   code = 0;
 } catch (e) {
   console.error("FAIL:", e.message);

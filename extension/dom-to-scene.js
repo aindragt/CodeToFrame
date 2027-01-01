@@ -1395,13 +1395,195 @@ function imageModeFor(size, repeat, width, height) {
   return "FILL";
 }
 
+/** `background-position` axis -> { pct } (percentage of leftover space) or { px }. */
+function parsePositionAxis(raw, fallbackPct) {
+  const t = String(raw == null ? "" : raw).trim().toLowerCase();
+  if (!t) return { pct: fallbackPct };
+  if (t === "left" || t === "top") return { pct: 0 };
+  if (t === "center") return { pct: 50 };
+  if (t === "right" || t === "bottom") return { pct: 100 };
+  if (t.endsWith("%")) {
+    const n = parseFloat(t);
+    if (Number.isFinite(n)) return { pct: n };
+  }
+  if (t.endsWith("px")) {
+    const n = parseFloat(t);
+    if (Number.isFinite(n)) return { px: n };
+  }
+  const n = parseFloat(t);
+  return Number.isFinite(n) ? { px: n } : { pct: fallbackPct };
+}
+
+/** One `background-position` layer ("50% 100%" or "x y" keyword form). */
+function parsePositionLayer(raw) {
+  const parts = String(raw || "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return { x: parsePositionAxis("", 0), y: parsePositionAxis("", 0) };
+  if (parts.length === 1) {
+    const t = parts[0].toLowerCase();
+    if (t === "top" || t === "bottom") {
+      return { x: parsePositionAxis("center", 50), y: parsePositionAxis(t, 0) };
+    }
+    return { x: parsePositionAxis(t, 0), y: parsePositionAxis("center", 50) };
+  }
+  return { x: parsePositionAxis(parts[0], 0), y: parsePositionAxis(parts[1], 0) };
+}
+
+/** `background-repeat` layer -> per-axis repeat flags. */
+function parseRepeatAxes(repeat) {
+  const t = String(repeat || "").trim().toLowerCase() || "repeat";
+  if (t === "repeat-x") return { x: true, y: false };
+  if (t === "repeat-y") return { x: false, y: true };
+  const parts = t.split(/\s+/);
+  const on = (p) => p !== "no-repeat";
+  if (parts.length === 1) {
+    const r = on(parts[0]);
+    return { x: r, y: r };
+  }
+  return { x: on(parts[0]), y: on(parts[1]) };
+}
+
+/** `background-size` layer resolved to tile size in CSS px. */
+function resolveTileSize(size, iw, ih, bw, bh) {
+  const s = String(size || "auto").trim().toLowerCase();
+  if (s === "cover") {
+    const k = Math.max(bw / iw, bh / ih);
+    return { w: iw * k, h: ih * k, cover: true };
+  }
+  if (s === "contain") {
+    const k = Math.min(bw / iw, bh / ih);
+    return { w: iw * k, h: ih * k, contain: true };
+  }
+  const parts = s.split(/\s+/).filter(Boolean);
+  const len = (tok, base) => {
+    if (!tok || tok === "auto") return null;
+    if (tok.endsWith("%")) {
+      const n = parseFloat(tok);
+      return Number.isFinite(n) ? (base * n) / 100 : null;
+    }
+    if (tok.endsWith("px") || /^-?[\d.]+$/.test(tok)) {
+      const n = parseFloat(tok);
+      return Number.isFinite(n) ? n : null;
+    }
+    return null;
+  };
+  let w = len(parts[0] || "auto", bw);
+  let h = len(parts[1] || "auto", bh);
+  if (w === null && h === null) {
+    w = iw;
+    h = ih;
+  } else if (w === null) {
+    w = h * (iw / ih);
+  } else if (h === null) {
+    h = w * (ih / iw);
+  }
+  return { w, h };
+}
+
+/** Source-pixel crop of a placed tile, or null when it uses the whole image. */
+function cropOf(iw, ih, srcX, srcY, srcW, srcH) {
+  const sx = Math.max(0, Math.min(iw - 1, Math.round(srcX)));
+  const sy = Math.max(0, Math.min(ih - 1, Math.round(srcY)));
+  const sw = Math.max(1, Math.min(iw - sx, Math.round(srcW)));
+  const sh = Math.max(1, Math.min(ih - sy, Math.round(srcH)));
+  if (sx === 0 && sy === 0 && sw === iw && sh === ih) return null;
+  return { sx, sy, sw, sh };
+}
+
+/** Visible window of a single (non-repeating) tile along one axis. */
+function tileAxis(boxLen, off, tileLen, imgLen) {
+  const lo = Math.max(0, off);
+  const hi = Math.min(boxLen, off + tileLen);
+  if (hi - lo <= 0.01) return null;
+  const s0 = ((lo - off) * imgLen) / tileLen;
+  const s1 = ((hi - off) * imgLen) / tileLen;
+  const full =
+    Math.abs(lo) < 0.51 &&
+    Math.abs(hi - boxLen) < 0.51 &&
+    Math.abs(s0) < 0.51 &&
+    Math.abs(s1 - imgLen) < 0.51;
+  return { tiled: false, full, lo, hi, s0, s1 };
+}
+
+/** Visible part of a repeating axis: whole axis when the tile fits, otherwise
+ * the phase window of the first tile that overlaps the box. */
+function repeatAxis(boxLen, off, tileLen, imgLen) {
+  if (tileLen <= boxLen + 0.01) {
+    return { tiled: true, full: false, lo: 0, hi: boxLen, s0: 0, s1: imgLen };
+  }
+  let phase = off % tileLen;
+  if (phase > 0) phase -= tileLen;
+  const lo = Math.max(0, phase);
+  const hi = Math.min(boxLen, phase + tileLen);
+  if (hi - lo <= 0.01) return null;
+  const s0 = ((lo - phase) * imgLen) / tileLen;
+  const s1 = ((hi - phase) * imgLen) / tileLen;
+  return { tiled: false, full: false, lo, hi, s0, s1 };
+}
+
 /**
- * Computed `background-image` (plus size/repeat lists) -> raw layers in CSS
- * order (first = topmost):
+ * Decide how one CSS background image layer lands inside the element box.
+ *
+ *   { type: "fill", mode }                       element's own image fill
+ *   { type: "crop" | "tile", crop, x, y, w, h }  positioned child rect
+ *
+ * `fill` is used when Figma's box-filling scale modes express the layer
+ * (cover, contain, stretch, plain tiling from the origin). Sprites positioned
+ * with `background-position` (icon sheets, hover states) and single-axis
+ * repeats (a 1px gradient strip pinned to the bottom) cannot be a fill: they
+ * become a cropped or tiled bitmap placed at the CSS-computed offset.
+ */
+function planUrlLayer(layer, iw, ih, bw, bh) {
+  if (!(iw > 0 && ih > 0 && bw > 0 && bh > 0)) return null;
+  const rep = parseRepeatAxes(layer.repeat);
+  const size = resolveTileSize(layer.size, iw, ih, bw, bh);
+  const tw = size.w;
+  const th = size.h;
+  if (!(tw > 0 && th > 0)) return null;
+  if (size.cover && !rep.x && !rep.y) return { type: "fill", mode: "FILL" };
+  if (size.contain && !rep.x && !rep.y) return { type: "fill", mode: "FIT" };
+  const left = layer.posX.pct != null ? ((bw - tw) * layer.posX.pct) / 100 : layer.posX.px || 0;
+  const top = layer.posY.pct != null ? ((bh - th) * layer.posY.pct) / 100 : layer.posY.px || 0;
+  const natural = Math.abs(tw - iw) < 0.01 && Math.abs(th - ih) < 0.01;
+  const atOrigin = Math.abs(left) < 0.01 && Math.abs(top) < 0.01;
+
+  if (!rep.x && !rep.y) {
+    const ax = tileAxis(bw, left, tw, iw);
+    const ay = tileAxis(bh, top, th, ih);
+    if (!ax || !ay) return null;
+    const crop = cropOf(iw, ih, ax.s0, ay.s0, ax.s1 - ax.s0, ay.s1 - ay.s0);
+    const w = ax.hi - ax.lo;
+    const h = ay.hi - ay.lo;
+    const coversBox =
+      Math.abs(ax.lo) < 0.51 && Math.abs(ay.lo) < 0.51 && Math.abs(w - bw) < 0.51 && Math.abs(h - bh) < 0.51;
+    if (coversBox && !crop) return { type: "fill", mode: "STRETCH" };
+    return { type: "crop", crop, x: ax.lo, y: ay.lo, w, h };
+  }
+
+  if (!natural) return { type: "fill", mode: "TILE" };
+  const ax = rep.x ? repeatAxis(bw, left, tw, iw) : tileAxis(bw, left, tw, iw);
+  const ay = rep.y ? repeatAxis(bh, top, th, ih) : tileAxis(bh, top, th, ih);
+  if (!ax || !ay) return null;
+  if (ax.tiled && ay.tiled) return { type: "fill", mode: "TILE" };
+  if (ax.full && ay.full) return { type: "fill", mode: "STRETCH" };
+  const crop = cropOf(iw, ih, ax.s0, ay.s0, ax.s1 - ax.s0, ay.s1 - ay.s0);
+  const w = ax.hi - ax.lo;
+  const h = ay.hi - ay.lo;
+  const mode = ax.tiled || ay.tiled ? "TILE" : "STRETCH";
+  return { type: "tile", mode, crop, x: ax.lo, y: ay.lo, w, h };
+}
+
+/** Crop-cache key for a plan that needs a cut-out bitmap. */
+function cropKey(url, crop) {
+  return `${url}|${crop.sx},${crop.sy},${crop.sw},${crop.sh}`;
+}
+
+/**
+ * Computed `background-image` (plus size/repeat/position lists) -> raw layers
+ * in CSS order (first = topmost):
  *   { kind: "linear", angle, stops }
  *   { kind: "radial", cx, cy, rx, ry, stops }
  *   { kind: "conic", cx, cy, from, stops }
- *   { kind: "url", url, mode }
+ *   { kind: "url", url, size, repeat, posX, posY }
  * Unsupported layers (image-set(), gradients whose stops use colour syntax
  * other than rgb()/hex, grey-to-colour gradients in oklch/lch, gradients with
  * degenerate sizes) are skipped rather than approximated.
@@ -1412,6 +1594,10 @@ function parseBackgroundLayers(style, width, height) {
   const layerTexts = splitTopLevel(value, ",");
   const sizes = splitTopLevel(style.backgroundSize || "", ",");
   const repeats = splitTopLevel(style.backgroundRepeat || "", ",");
+  const posX = splitTopLevel(style.backgroundPositionX || "", ",");
+  const posY = splitTopLevel(style.backgroundPositionY || "", ",");
+  const positions = splitTopLevel(style.backgroundPosition || "", ",");
+  const pick = (list, i) => list[i] ?? list[list.length - 1] ?? "";
   const out = [];
   for (let i = 0; i < layerTexts.length; i++) {
     const text = layerTexts[i];
@@ -1422,9 +1608,23 @@ function parseBackgroundLayers(style, width, height) {
     }
     const url = parseUrlLayer(text);
     if (url) {
-      const size = sizes[i] ?? sizes[sizes.length - 1] ?? "auto";
-      const repeat = (repeats[i] ?? repeats[repeats.length - 1] ?? "repeat").toLowerCase();
-      out.push({ kind: "url", url, mode: imageModeFor(size, repeat, width, height) });
+      let pos;
+      if (posX.length > 0 && posY.length > 0 && (posX[0] || posY[0])) {
+        pos = {
+          x: parsePositionAxis(pick(posX, i), 0),
+          y: parsePositionAxis(pick(posY, i), 0),
+        };
+      } else {
+        pos = parsePositionLayer(pick(positions, i));
+      }
+      out.push({
+        kind: "url",
+        url,
+        size: pick(sizes, i) || "auto",
+        repeat: pick(repeats, i) || "repeat",
+        posX: pos.x,
+        posY: pos.y,
+      });
     }
   }
   return out;
@@ -1609,6 +1809,10 @@ function collectImageUrls(root) {
       const url = el.currentSrc || el.src;
       if (url && el.complete && el.naturalWidth > 0) add(url);
     }
+    if (el.tagName === "INPUT" && (el.getAttribute("type") || "").toLowerCase() === "image") {
+      const url = el.getAttribute("src") ? el.src : "";
+      if (url) add(url);
+    }
     const cs = win.getComputedStyle(el);
     if (cs) addBg(cs.backgroundImage);
     // Pseudo-elements can paint their own background image or `content: url(...)`.
@@ -1695,6 +1899,96 @@ async function loadImages(urls) {
     }
   }
   return { byUrl, data, bytes: total };
+}
+
+/**
+ * Cut sprite/phase windows out of the loaded background bitmaps.
+ *
+ * planUrlLayer() can ask for a sub-rectangle of a background image (sprite
+ * sheets moved with `background-position`, layers larger than the box).
+ * Decoding, cropping and re-hashing happens once per unique crop and lands in
+ * `bank.crops` (key -> { hash, width, height }) plus `bank.data[hash]`, so the
+ * synchronous scene builder only has to look the hash up.
+ */
+async function prepareBackgroundCrops(root, bank) {
+  if (!bank || !bank.byUrl || !bank.data) return;
+  bank.crops = new Map();
+  const win = root.ownerDocument.defaultView;
+  const jobs = new Map();
+  const planFor = (style, w, h) => {
+    if (!style || !(w > 0 && h > 0)) return;
+    for (const layer of parseBackgroundLayers(style, w, h)) {
+      if (layer.kind !== "url") continue;
+      const img = bank.byUrl.get(layer.url);
+      if (!img) continue;
+      const plan = planUrlLayer(layer, img.width, img.height, w, h);
+      if (!plan || plan.type === "fill" || !plan.crop) continue;
+      const key = cropKey(layer.url, plan.crop);
+      if (!jobs.has(key)) jobs.set(key, { url: layer.url, crop: plan.crop });
+    }
+  };
+  const visit = (el) => {
+    if (!el || el.nodeType !== 1) return;
+    if (SKIP_TAGS.has(el.tagName)) return;
+    const style = win.getComputedStyle(el);
+    if (style && style.display !== "none") {
+      const rect = el.getBoundingClientRect();
+      planFor(style, rect.width, rect.height);
+    }
+    for (const pseudo of ["::before", "::after"]) {
+      const ps = win.getComputedStyle(el, pseudo);
+      if (!ps || !ps.content || ps.content === "none" || ps.content === "normal") continue;
+      if (ps.display === "none" || ps.visibility === "hidden") continue;
+      let w = px(ps.width);
+      let h = px(ps.height);
+      if (ps.boxSizing !== "border-box") {
+        if (w > 0) w += px(ps.paddingLeft) + px(ps.paddingRight) + px(ps.borderLeftWidth) + px(ps.borderRightWidth);
+        if (h > 0) h += px(ps.paddingTop) + px(ps.paddingBottom) + px(ps.borderTopWidth) + px(ps.borderBottomWidth);
+      }
+      planFor(ps, w, h);
+    }
+    for (const c of el.children) visit(c);
+  };
+  visit(root);
+  if (jobs.size === 0) return;
+
+  const bitmaps = new Map();
+  const loadBitmap = async (url) => {
+    if (bitmaps.has(url)) return bitmaps.get(url);
+    let bmp = null;
+    try {
+      const img = bank.byUrl.get(url);
+      if (img && bank.data[img.hash]) {
+        const bytes = base64ToBytes(bank.data[img.hash]);
+        bmp = await createImageBitmap(new Blob([bytes]));
+      }
+    } catch {
+      bmp = null;
+    }
+    bitmaps.set(url, bmp);
+    return bmp;
+  };
+  for (const [key, job] of jobs) {
+    try {
+      const bmp = await loadBitmap(job.url);
+      if (!bmp) continue;
+      const { sx, sy, sw, sh } = job.crop;
+      const canvas = document.createElement("canvas");
+      canvas.width = sw;
+      canvas.height = sh;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) continue;
+      ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, sw, sh);
+      const blob = await new Promise((res) => canvas.toBlob(res, "image/png"));
+      if (!blob) continue;
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const hash = sha1Hex(bytes);
+      if (!bank.data[hash]) bank.data[hash] = bytesToBase64(bytes);
+      bank.crops.set(key, { hash, width: sw, height: sh });
+    } catch {
+      // A crop that cannot be produced leaves the layer uncropped.
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -3244,6 +3538,9 @@ function isInlineTextLike(el, win) {
   // A replaced element (an <img> is display:inline by default) is its own box,
   // never text to fold into the parent run.
   if (el.tagName === "IMG") return false;
+  // Form controls are replaced boxes too: an <input> has no DOM text but the
+  // browser paints its value / placeholder / type=image bitmap inside its box.
+  if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT") return false;
   // Inline <svg> is a leaf image node, not a wrapper around HTML text.
   if (el.namespaceURI === SVG_NS) return false;
   const style = win.getComputedStyle(el);
@@ -3483,24 +3780,82 @@ function sceneFromElement(root, options = {}) {
     };
   }
 
-  /** Raw background layers -> scene layers; url layers need loaded bytes. */
-  function resolveLayers(rawLayers) {
-    const out = [];
+  /**
+   * Raw background layers -> what the element paints.
+   *   fills: gradient/image layers that become the node's own fillPaints
+   *   rects: positioned child rects for sprites and pinned repeat strips
+   * `rects` are bottom-most first, ready to prepend to the children list.
+   */
+  function resolveBackground(rawLayers, boxW, boxH) {
+    const fills = [];
+    const rects = [];
     for (const layer of rawLayers) {
-      if (layer.kind === "url") {
-        const img = bank && bank.byUrl ? bank.byUrl.get(layer.url) : null;
-        if (!img) {
-          stats.imagesSkipped++;
-          continue;
-        }
+      if (layer.kind !== "url") {
+        fills.push(layer);
+        continue;
+      }
+      const img = bank && bank.byUrl ? bank.byUrl.get(layer.url) : null;
+      if (!img) {
+        stats.imagesSkipped++;
+        continue;
+      }
+      const plan = planUrlLayer(layer, img.width, img.height, boxW, boxH);
+      if (!plan) continue;
+      if (plan.type === "fill") {
         usedHashes.add(img.hash);
         stats.images++;
-        out.push({ kind: "image", hash: img.hash, width: img.width, height: img.height, mode: layer.mode });
-      } else {
-        out.push(layer);
+        fills.push({ kind: "image", hash: img.hash, width: img.width, height: img.height, mode: plan.mode });
+        continue;
       }
+      const crop = plan.crop && bank.crops ? bank.crops.get(cropKey(layer.url, plan.crop)) : null;
+      if (plan.crop && !crop) {
+        // The cut-out bitmap was not prepared (direct sceneFromElement call):
+        // fall back to the old box-filling approximation.
+        usedHashes.add(img.hash);
+        stats.images++;
+        fills.push({
+          kind: "image",
+          hash: img.hash,
+          width: img.width,
+          height: img.height,
+          mode: imageModeFor(layer.size, layer.repeat, boxW, boxH),
+        });
+        continue;
+      }
+      const src = crop || img;
+      usedHashes.add(src.hash);
+      stats.images++;
+      rects.unshift({
+        x: round2(plan.x),
+        y: round2(plan.y),
+        width: round2(plan.w),
+        height: round2(plan.h),
+        layers: [
+          {
+            kind: "image",
+            hash: src.hash,
+            width: src.width,
+            height: src.height,
+            mode: plan.type === "tile" ? plan.mode || "TILE" : "FILL",
+          },
+        ],
+      });
     }
-    return out;
+    return { fills, rects };
+  }
+
+  /** Child rects for `rects` from resolveBackground, in page coordinates. */
+  function backgroundChildren(el, bgRects, pos, suffix) {
+    return bgRects.map((r, i) => ({
+      rect: {
+        name: `${labelFor(el)}${suffix || "-bg"}${bgRects.length > 1 ? i + 1 : ""}`,
+        x: round2(pos.x + r.x),
+        y: round2(pos.y + r.y),
+        width: r.width,
+        height: r.height,
+        layers: r.layers,
+      },
+    }));
   }
 
   // -------------------------------------------------------------------------
@@ -3662,6 +4017,7 @@ function sceneFromElement(root, options = {}) {
       lineHeight,
       fill: hexWithAlpha(parseColor(ps.color)) ?? "#000000",
       ...fontFields(ps, characters),
+      ...textExtraFields(ps),
     };
     const ws = (ps.whiteSpace || "").toLowerCase();
     const nowrap = ws === "pre" || ws === "nowrap";
@@ -3716,9 +4072,19 @@ function sceneFromElement(root, options = {}) {
     const radius = Math.round(
       Math.min(px(ps.borderTopLeftRadius), width / 2, height / 2)
     );
-    let layers = parseBackgroundLayers(ps, width, height);
-    if (parsed.url) layers = [{ kind: "url", url: parsed.url, mode: "FILL" }, ...layers];
-    layers = resolveLayers(layers);
+    const rawLayers = parseBackgroundLayers(ps, width, height);
+    if (parsed.url) {
+      rawLayers.unshift({
+        kind: "url",
+        url: parsed.url,
+        size: "cover",
+        repeat: "no-repeat",
+        posX: { pct: 50 },
+        posY: { pct: 50 },
+      });
+    }
+    const bgRes = resolveBackground(rawLayers, width, height);
+    const layers = bgRes.fills;
     const border = borderPlan(ps, width, height);
     const shadows = parseShadows(ps.boxShadow);
     const hasBox =
@@ -3727,6 +4093,7 @@ function sceneFromElement(root, options = {}) {
       border ||
       shadows.length > 0 ||
       layers.length > 0 ||
+      bgRes.rects.length > 0 ||
       (ps.backgroundImage && ps.backgroundImage !== "none");
     if (!hasBox && !text) return null;
     if (stats.elements + 1 >= MAX_NODES) {
@@ -3736,6 +4103,7 @@ function sceneFromElement(root, options = {}) {
 
     const pos = at(rect.x, rect.y);
     const children = [];
+    for (const bgChild of backgroundChildren(el, bgRes.rects, pos, `${pseudo}-bg`)) children.push(bgChild);
     const barSpecs = [];
     if (border && border.kind === "bars") barSpecs.push(...border.bars);
     barSpecs.push(...outlineBars(ps, width, height));
@@ -3903,7 +4271,8 @@ function sceneFromElement(root, options = {}) {
 
     const border = borderPlan(style, width, height);
     const opacity = style.opacity !== "" ? Number(style.opacity) : 1;
-    let layers = resolveLayers(parseBackgroundLayers(style, width, height));
+    const bgRes = resolveBackground(parseBackgroundLayers(style, width, height), width, height);
+    let layers = bgRes.fills;
     const shadows = parseShadows(style.boxShadow);
 
     // Inline <svg>: a leaf. A simple icon becomes editable `vector` children
@@ -4016,12 +4385,48 @@ function sceneFromElement(root, options = {}) {
       }
     }
 
+    // <input>: type=image paints its src bitmap like an <img>; text-like inputs
+    // show their value, or the placeholder when empty (the browser paints the
+    // placeholder text even though it is not a DOM text node).
+    let inputText = null;
+    if (el.tagName === "INPUT") {
+      const type = (el.getAttribute("type") || "text").toLowerCase();
+      if (type === "image") {
+        const url = el.getAttribute("src") ? el.src : "";
+        const img = url && bank && bank.byUrl ? bank.byUrl.get(url) : null;
+        if (img) {
+          usedHashes.add(img.hash);
+          layers = [{
+            kind: "image",
+            hash: img.hash,
+            width: img.width,
+            height: img.height,
+            mode: objectFitMode(style.objectFit),
+          }];
+          stats.images++;
+        } else {
+          stats.imagesSkipped++;
+        }
+      } else if (
+        ["text", "search", "email", "url", "tel", "password", "number"].includes(type)
+      ) {
+        const value = el.value || "";
+        if (value) {
+          inputText = { characters: value, placeholder: false };
+        } else {
+          const placeholder = el.getAttribute("placeholder") || "";
+          if (placeholder) inputText = { characters: placeholder, placeholder: true };
+        }
+      }
+    }
+
     const hasBox =
       bg ||
       radius > 0 ||
       border ||
       shadows.length > 0 ||
       layers.length > 0 ||
+      bgRes.rects.length > 0 ||
       style.backgroundImage !== "none";
     // Inline children are folded into `text` above, so they must not also be
     // converted separately (that would emit the same words twice).
@@ -4048,6 +4453,10 @@ function sceneFromElement(root, options = {}) {
     // Everything else with a box becomes a FRAME (so children can nest into it)
     // or a RECT when it has no children worth keeping.
     const children = [];
+
+    // Positioned background cut-outs (sprites, pinned repeat strips) are
+    // painted above the element's fill and below borders and content.
+    for (const bgChild of backgroundChildren(el, bgRes.rects, pos)) children.push(bgChild);
 
     // Borders drawn as bars (mixed colours/styles, double) and outlines sit
     // above the element's background and below its content.
@@ -4079,6 +4488,12 @@ function sceneFromElement(root, options = {}) {
     // never became a child. A badge came out as an empty pill.
     if (text) {
       children.push({ text: textNode(el, style, text, win) });
+      stats.text++;
+    }
+    if (inputText) {
+      children.push({
+        text: inputTextNode(el, style, inputText.characters, inputText.placeholder, win),
+      });
       stats.text++;
     }
     if (pseudoAfter) children.push(pseudoAfter);
@@ -4158,8 +4573,21 @@ function sceneFromElement(root, options = {}) {
    * the page and bundled Inter never force a wrap the page does not have.
    */
   let measureCtx = null;
+  /** CSS tracking / decoration flags that every TEXT builder forwards. */
+  function textExtraFields(style) {
+    const out = {};
+    const ls = style.letterSpacing;
+    if (ls && ls !== "normal") {
+      const n = parseFloat(ls);
+      if (Number.isFinite(n) && Math.abs(n) > 0.001) out.letterSpacing = round2(n);
+    }
+    const td = String(style.textDecorationLine || style.textDecoration || "").toLowerCase();
+    if (td.includes("underline")) out.underline = true;
+    if (td.includes("line-through")) out.strike = true;
+    return out;
+  }
   /** Ascent above baseline of the element's font, from canvas metrics. */
-  function fontAscent(style) {
+  function fontAscent(style, sample) {
     try {
       if (!measureCtx) {
         measureCtx = document.createElement("canvas").getContext("2d");
@@ -4167,11 +4595,68 @@ function sceneFromElement(root, options = {}) {
       if (measureCtx) {
         measureCtx.font =
           style.fontStyle + " " + style.fontWeight + " " + style.fontSize + " " + style.fontFamily;
-        const a = measureCtx.measureText("Mg").fontBoundingBoxAscent;
+        const a = measureCtx.measureText(sample || "Mg").fontBoundingBoxAscent;
         if (a > 0) return a;
       }
     } catch {}
     return px(style.fontSize) * 0.9;
+  }
+
+  /**
+   * TEXT node for an <input>/<textarea> value or placeholder. Inputs have no
+   * DOM text to measure, so the box, padding and computed font metrics place
+   * the single line; it is vertically centred inside the content box, which is
+   * what browsers do for single-line fields.
+   */
+  function inputTextNode(el, style, characters, placeholder, win) {
+    const box = el.getBoundingClientRect();
+    const size = px(style.fontSize) || 16;
+    let lineHeight = 1.2;
+    if (style.lineHeight && style.lineHeight !== "normal") {
+      const lh = px(style.lineHeight);
+      if (lh > 0) lineHeight = Math.round((lh / size) * 1000) / 1000;
+    }
+    let color = parseColor(style.color);
+    let textOpacity = 1;
+    if (placeholder) {
+      try {
+        const ps = win.getComputedStyle(el, "::placeholder");
+        if (ps) {
+          const pc = parseColor(ps.color);
+          if (pc) color = pc;
+          if (ps.opacity !== "" && Number(ps.opacity) < 1) textOpacity = Number(ps.opacity);
+        }
+      } catch {}
+    }
+    const padL = px(style.paddingLeft) + px(style.borderLeftWidth);
+    const padR = px(style.paddingRight) + px(style.borderRightWidth);
+    const padT = px(style.paddingTop) + px(style.borderTopWidth);
+    const padB = px(style.paddingBottom) + px(style.borderBottomWidth);
+    const contentH = Math.max(0, box.height - padT - padB);
+    const lhPx = size * lineHeight;
+    const lines = characters.split("\n").length;
+    const y = box.top + win.scrollY + padT + Math.max(0, (contentH - lhPx * lines) / 2);
+    const x = box.left + win.scrollX + padL;
+    const out = {
+      characters,
+      x: round2(x - originX),
+      y: round2(y - originY),
+      baseline: Math.round(fontAscent(style) * 100) / 100,
+      size,
+      weight: Math.round(px(style.fontWeight)) || 400,
+      lineHeight,
+      fill: hexWithAlpha(color) ?? "#000000",
+      ...(textOpacity < 1 ? { opacity: textOpacity } : {}),
+      ...fontFields(style, characters),
+      ...textExtraFields(style),
+    };
+    const align = ["center", "right"].includes(style.textAlign) ? style.textAlign : "left";
+    if (align !== "left" && box.width - padL - padR > 0) {
+      out.align = align;
+      out.width = round2(box.width - padL - padR);
+      out.x = round2(box.left + win.scrollX + padL - originX);
+    }
+    return out;
   }
 
   function textNode(el, style, characters, win) {
@@ -4211,6 +4696,7 @@ function sceneFromElement(root, options = {}) {
         ? { opacity: Number(style.opacity) }
         : {}),
       ...fontFields(style, characters),
+      ...textExtraFields(style),
     };
 
     // `pre` and `nowrap` never wrap: no width is sent, so the engine only breaks
@@ -4286,6 +4772,7 @@ function sceneFromElement(root, options = {}) {
         weight: Math.round(px(rootComputed.fontWeight)) || 400,
         fill: hexWithAlpha(parseColor(rootComputed.color)) ?? "#000000",
         ...fontFields(rootComputed, rootText),
+        ...textExtraFields(rootComputed),
       },
     });
   }
@@ -4296,8 +4783,25 @@ function sceneFromElement(root, options = {}) {
   const rootStyle = win.getComputedStyle(root);
   const rootWidth = round2(rootRect.width) || 1;
   const rootHeight = round2(rootRect.height) || 1;
-  const rootLayers = resolveLayers(parseBackgroundLayers(rootStyle, rootWidth, rootHeight));
+  const rootBg = resolveBackground(parseBackgroundLayers(rootStyle, rootWidth, rootHeight), rootWidth, rootHeight);
+  const rootLayers = rootBg.fills;
   const rootShadows = parseShadows(rootStyle.boxShadow);
+  // Root background cut-outs sit under every other child.
+  if (rootBg.rects.length > 0) {
+    const rootPageX = viewportMode ? rootRect.left + win.scrollX : 0;
+    const rootPageY = viewportMode ? rootRect.top + win.scrollY : 0;
+    const bgNodes = rootBg.rects.map((r, i) => ({
+      rect: {
+        name: `${name}-bg${rootBg.rects.length > 1 ? i + 1 : ""}`,
+        x: round2(rootPageX + r.x),
+        y: round2(rootPageY + r.y),
+        width: r.width,
+        height: r.height,
+        layers: r.layers,
+      },
+    }));
+    rootChildren.unshift(...bgNodes);
+  }
   // The root is the surface being captured; keep white only when it has none.
   const rootFill = hexWithAlpha(parseColor(rootStyle.backgroundColor)) ?? "#ffffff";
   const name = options.name || root.getAttribute?.("data-name") || labelFor(root);
@@ -4377,6 +4881,7 @@ function sceneFromElement(root, options = {}) {
       (async () => {
         const b = options.images || (await loadImages(urls));
         if (svgs.length > 0) await loadInlineSvgs(svgs, b);
+        await prepareBackgroundCrops(root, b);
         return b;
       })(),
       options.fonts || loadPageFonts(root),

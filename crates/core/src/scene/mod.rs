@@ -41,6 +41,9 @@ pub mod enum_values {
     pub const TEXT_ALIGN_TOP: u32 = 0;
     pub const TEXT_AUTORESIZE_NONE: u32 = 0;
     pub const LINE_HEIGHT_PIXELS: u32 = 1;
+    pub const TEXT_DECORATION_NONE: u32 = 0;
+    pub const TEXT_DECORATION_UNDERLINE: u32 = 1;
+    pub const TEXT_DECORATION_STRIKETHROUGH: u32 = 2;
     pub const STROKE_ALIGN_INSIDE: u32 = 1;
     pub const STROKE_ALIGN_CENTER: u32 = 0;
     pub const STROKE_CAP_NONE: u32 = 0;
@@ -1274,6 +1277,24 @@ impl Builder {
         node.set("textAlignVertical", Value::Enum(enum_values::TEXT_ALIGN_TOP));
         node.set("textAutoResize", Value::Enum(enum_values::TEXT_AUTORESIZE_NONE));
         node.set("fillPaints", Value::Array(vec![spec.color.to_paint()]));
+        // The capture template node carries its own tracking/decoration values;
+        // always write letter spacing so a fresh text node never inherits them.
+        node.set(
+            "letterSpacing",
+            Value::Object(
+                Message::new()
+                    .with("value", Value::Float(spec.letter_spacing))
+                    .with("units", Value::Enum(enum_values::LINE_HEIGHT_PIXELS)),
+            ),
+        );
+        if spec.underline || spec.strikethrough {
+            let decoration = if spec.underline {
+                enum_values::TEXT_DECORATION_UNDERLINE
+            } else {
+                enum_values::TEXT_DECORATION_STRIKETHROUGH
+            };
+            node.set("textDecoration", Value::Enum(decoration));
+        }
         if spec.opacity < 1.0 {
             node.set("opacity", Value::Float(spec.opacity.clamp(0.0, 1.0)));
         }

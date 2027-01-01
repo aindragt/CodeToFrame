@@ -403,6 +403,15 @@ fn element_from_json(
         if let Some(align) = text.get("align").and_then(|a| a.as_str()) {
             spec = spec.align(crate::scene::text::TextAlign::from_name(align));
         }
+        if let Some(ls) = text.get("letterSpacing").and_then(|v| v.as_f64()) {
+            spec = spec.letter_spacing(ls as f32);
+        }
+        if text.get("underline").and_then(|v| v.as_bool()).unwrap_or(false) {
+            spec = spec.underline(true);
+        }
+        if text.get("strike").and_then(|v| v.as_bool()).unwrap_or(false) {
+            spec = spec.strikethrough(true);
+        }
         spec = spec.scroll_behavior(scroll_behavior_field(text));
         return Ok(Element::Text(spec));
     }
@@ -1573,5 +1582,58 @@ mod tests {
         // tie on the seven characters both cover.
         assert_eq!(choose_page_font(&cands, "AVToea.\u{4e00}", 400.0), Some(0));
         assert_eq!(choose_page_font(&[], "AVToea.", 400.0), None);
+    }
+
+    #[test]
+    fn json_text_letter_spacing_and_decoration_reach_the_node() {
+        let json = r##"{
+          "name": "TextStyleTest",
+          "elements": [
+            { "text": { "characters": "AB", "x": 0, "y": 0, "size": 10, "weight": 400 } },
+            { "text": { "characters": "AB", "x": 0, "y": 20, "size": 10, "weight": 400,
+                        "letterSpacing": 2, "underline": true } }
+          ]
+        }"##;
+        let html = build_from_json(json).expect("text style scene must build");
+        let raw = crate::extract_from_cf_html(&html).expect("payload");
+        let payload = crate::Payload::decode(&raw).expect("decode payload");
+        let codec = crate::Codec::new(&payload.schema);
+        let msg = codec
+            .decode_by_name("Message", &payload.message_bytes().unwrap())
+            .expect("decode message");
+        let nodes: Vec<_> = msg
+            .array("nodeChanges")
+            .unwrap()
+            .iter()
+            .filter_map(|n| n.as_message())
+            .filter(|n| n.text("name") == Some("AB"))
+            .collect();
+        assert_eq!(nodes.len(), 2);
+
+        // Plain text: the template node's old tracking (-1.8) must be replaced by 0.
+        let plain_ls = nodes[0].sub("letterSpacing").expect("letterSpacing always set");
+        assert_eq!(plain_ls.get("value"), Some(&Value::Float(0.0)));
+        assert_eq!(plain_ls.get("units"), Some(&Value::Enum(1)));
+        assert!(nodes[0].get("textDecoration").is_none());
+
+        // Spaced + underlined text: tracking reaches the node and pushes the
+        // second glyph two pixels right of its unspaced position.
+        let spaced = nodes[1];
+        let ls = spaced.sub("letterSpacing").unwrap();
+        assert_eq!(ls.get("value"), Some(&Value::Float(2.0)));
+        assert_eq!(spaced.get("textDecoration"), Some(&Value::Enum(1)));
+        let glyph_x = |n: &crate::kiwi::Message| -> f32 {
+            let g = n.sub("derivedTextData").unwrap().array("glyphs").unwrap()[1]
+                .as_message()
+                .unwrap();
+            match g.sub("position").unwrap().get("x") {
+                Some(Value::Float(x)) => *x,
+                other => panic!("unexpected glyph x: {other:?}"),
+            }
+        };
+        assert!(
+            (glyph_x(&spaced) - glyph_x(&nodes[0]) - 2.0).abs() < 0.01,
+            "letter spacing must advance the second glyph by 2px"
+        );
     }
 }
