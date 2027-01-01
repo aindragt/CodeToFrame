@@ -104,5 +104,10 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ZIP" --clobber
           else
-            gh release create "$TAG" "$ZIP" --title "CodeToFrame $TAG" --prerelease --generate-notes
+            NOTES="docs/releases/$TAG.md"
+            if [ -f "$NOTES" ]; then
+              gh release create "$TAG" "$ZIP" --title "CodeToFrame $TAG" --notes-file "$NOTES" --latest --verify-tag
+            else
+              gh release create "$TAG" "$ZIP" --title "CodeToFrame $TAG" --generate-notes --latest --verify-tag
+            fi
           fi
