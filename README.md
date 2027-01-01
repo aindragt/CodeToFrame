@@ -105,6 +105,21 @@ Measurements and edge cases are in [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 ## Release highlights
 
+### v0.7.1 — Popup capture works without clicking the page first
+
+Capturing from the toolbar popup used to fail with `Clipboard was blocked: click
+the page once, then run the capture again` unless you quickly clicked the page
+after pressing the button. The popup window takes focus away from the page, and
+the content script's `navigator.clipboard.write` refuses to write while its
+document is unfocused. The clipboard write now runs in an extension offscreen
+document (`extension/offscreen.html`, the new `offscreen` permission), which
+uses the extension's `clipboardWrite` permission and needs no page focus: press
+**Capture this page** and paste into Figma. The shortcut, the context menu and
+the payload are unchanged.
+
+Release notes: [docs/releases/v0.7.1.md](docs/releases/v0.7.1.md) ·
+[v0.7.0](docs/releases/v0.7.0.md)
+
 ### v0.7.0 — New popup, capture toast and fidelity fixes
 
 The popup and the in-page capture toast were redesigned and translated to
@@ -321,13 +336,19 @@ npm run screenshots:popup  # rebuild the popup and toast proof images in docs/as
 
 `npm test` runs the `wasm` feature unit tests, the workspace Rust tests and
 `tools/dom-convert-test.mjs`. `npm run test:e2e` loads the unpacked extension in
-a temporary Chrome profile, triggers both the OS-level `Ctrl+Shift+E` shortcut
-and the popup button, and decodes the resulting clipboard payload. See
+a temporary Chrome profile, triggers the OS-level `Ctrl+Shift+E` shortcut and
+then the real action popup button (while the popup holds focus and the page does
+not), and decodes the resulting clipboard payload. See
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#build-and-test) for details.
 
 ## Permissions & privacy
 
 - `clipboardWrite` — write the generated Figma payload to the clipboard.
+- `offscreen` — a hidden extension page (`extension/offscreen.html`) that
+  performs the clipboard write while the page is unfocused, so capture from the
+  toolbar popup works without clicking the page first. The page only listens for
+  the clipboard payload from the extension's own service worker; it reads no
+  tabs and no network.
 - `activeTab` + `scripting` — inject the content script into the active tab only
   when you trigger a capture. The extension declares no static `content_scripts`
   and no `host_permissions`, so it has no standing access to your pages.
@@ -348,7 +369,7 @@ and the popup button, and decodes the resulting clipboard payload. See
 - [docs/TODO.md](docs/TODO.md) — open follow-ups
 - [spikes/clipboard-dump/STATUS-PASTE.md](spikes/clipboard-dump/STATUS-PASTE.md)
   — raw proof log from Figma Desktop and Figma in the browser
-- Release notes — [v0.7.0](docs/releases/v0.7.0.md) (latest) and every older
+- Release notes — [v0.7.1](docs/releases/v0.7.1.md) (latest) and every older
   release in [docs/releases/](docs/releases/)
 
 ## License

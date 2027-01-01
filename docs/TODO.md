@@ -5,6 +5,35 @@ which release) when it ships.
 
 ## Done
 
+- **Popup capture without page focus - shipped in v0.7.1.** Capturing from
+  the action popup failed with `Capture failed` / `Clipboard was blocked: click
+  the page once, then run the capture again` unless the user quickly clicked the
+  page after pressing the button: the popup window takes focus away from the
+  page, and `navigator.clipboard.write` in the content script needs the calling
+  document to be focused. Reproduced in Chrome 159 with the real action popup
+  (`chrome.action.openPopup()`: popup `hasFocus: true`, page `hasFocus: false`,
+  clipboard empty). Probes in the same Chrome: service-worker
+  `navigator.clipboard.write` rejects `text/html` (`Type text/html not
+  supported on write`); offscreen `navigator.clipboard.write` rejects (`Document
+  is not focused`); offscreen `document.execCommand("copy")` with a `copy`
+  event handler writing `clipboardData.setData("text/html" | "text/plain", ...)`
+  works with no focus or gesture. Fix: `extension/content.js` `copyHtml()`
+  sends `{ type: "copy-html", html, plainText }` to `extension/background.js`,
+  which creates/uses one offscreen document (`extension/offscreen.html` +
+  `extension/offscreen.js`, `reasons: ["CLIPBOARD"]`, new `offscreen`
+  permission, creation guarded by a shared promise) and forwards the payload;
+  the content script's local `navigator.clipboard.write` stays as a fallback
+  when the background path fails and the page is focused. The clipboard CF_HTML
+  (64,426 chars on the e2e fixture) has Figma's own raw-marker shape
+  (`StartHTML` 105, `StartFragment` 141, UTF-8 BOM) instead of the escaped one
+  Chrome produced through `navigator.clipboard.write`.
+  `tools/extension-manifest-e2e.mjs` Test 2 now opens the real action popup and
+  asserts the popup holds focus while the page does not; `npm run test:e2e`
+  passes (popup status `ok`, `Ctrl+V`, no `.bad`, 50 `nodeChanges`, clipboard
+  decoded). Version bumped to 0.7.1 in `extension/manifest.json`,
+  `extension/popup.html`, `package.json` / `package-lock.json`, `Cargo.toml` /
+  `Cargo.lock`; released as v0.7.1. Details in
+  [VERIFICATION.md](VERIFICATION.md#popup-capture-without-page-focus-v071).
 - **Live-site fidelity fixes - shipped in v0.7.0.** Found on a live capture of
   `https://www.indofood.com/` (Chrome 159, viewport 1524 x 756, pasted into
   `figma.com` as a 1524 x 756 `body` frame; details in

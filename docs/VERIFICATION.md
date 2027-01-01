@@ -26,6 +26,7 @@ in Figma in the browser (`figma.com`); see
 | Vector nodes (v0.5.0): a simple inline `<svg>` (solid fill/stroke paths, rects, circles, ellipses, lines, polygons, polylines, translated `<g>`) becomes editable `VECTOR` node(s) with a `vectorNetworkBlob`; everything else stays a 4x raster image fill | proven in Figma Desktop, measured (fixture with 11 inline SVGs -> 25 layers: 12 `FRAME`, 1 `TEXT`, 10 `VECTOR`, 2 `ROUNDED_RECTANGLE` fallbacks; paste into a new scratch file + copy-back 25/25 identical, all 10 network blobs byte-identical incl. the two-loop even-odd hole; v0.5.1 fixes loop closure across a rounding boundary and adds a JS mirror of `validate()`; live `github.com/aindragt/CodeToFrame` re-capture: 53 `VECTOR` nodes from 50 visible simple SVGs (3 icons with two shapes), 3 raster SVG fallbacks, 14 `IMAGE` fills, 1257/1257 layers identical in the clipboard copy-back, 53/53 `VECTOR` blobs byte-identical; see [Vector nodes](#vector-nodes-v050) and [Vector nodes on the live GitHub page](#vector-nodes-on-the-live-github-page-v051)) |
 | Viewport frame with prototype scrolling (v0.6.0): whole-page capture framed at the browser viewport, overflow as `scrollDirection` + Clip content, `position: fixed` as Figma fixed children, `position: sticky` flagged, distinct sibling order keys | proven in Figma Desktop, measured (dashboard fixture 1247 x 704, scroll height 1217: root frame `scrollDirection` `VERTICAL`, `frameMaskDisabled` false, 3 fixed children plus a sticky sub-heading; paste + copy-back kept the scroll direction, the three `FIXED_WHEN_CHILD_OF_SCROLLING_FRAME` children and `STICKY_SCROLLS`, positions exactly as sent; Layers panel shows FIXED / SCROLLS sections; Present scrolls the content while sidebar, top bar and floating button stay fixed; live `github.com/aindragt/CodeToFrame`: 1234 layers, root frame 1249 x 805 scroll `VERTICAL`, sticky box preserved in copy-back; horizontal / both-axis scrolling covered by converter tests and payload assertions only; see [Viewport frame, scrolling, fixed and sticky](#viewport-frame-scrolling-fixed-and-sticky-v060)) |
 | Extension popup UI and capture toast (redesigned in v0.7.0): idle, capturing, copied, truncated and error states, light and dark, 360 px | fixed in v0.3.3, copy updated in v0.4.0, redesigned and translated to English in v0.7.0; driven in Chrome 159 with the unpacked extension (`tools/popup-screenshots.mjs`: real fixture captures `7 elements / 4 text layers / 2 boxes`; a page with 2150 extra tiles shows `2001 / 2 / 1998` plus the amber `Capture truncated. The page exceeds 2000 elements or 48 levels deep, so some content was left out.` block; the popup's own tab triggers `This page can't be captured`; every visible text node measured >= 4.5 : 1 in both themes, min 5.26 : 1 light / 6.95 : 1 dark; real action popup opened with `chrome.action.openPopup()` is 360 px wide (the old `100vw` media query shrank it to 246 px and the masthead title overlapped the version pill) and every state fits the 600 px height cap (422-575 px); Shadow DOM toast read through `codetoframe-toast` -> `shadowRoot`; `npm run test:e2e` passes through the real popup button and waits on `#status[data-state]`). See [Popup UI](#popup-ui) |
+| Popup capture without page focus (v0.7.1): the clipboard write moved from the content script to an extension offscreen document (`extension/offscreen.html`, `offscreen` permission, `document.execCommand("copy")`) | fixed in v0.7.1; reproduced in Chrome 159 with the real action popup (`chrome.action.openPopup()`: popup `hasFocus: true`, page `hasFocus: false`) where the content script's `navigator.clipboard.write` rejected with `NotAllowedError` and the popup showed `Capture failed` / `Clipboard was blocked: click the page once, then run the capture again` while the clipboard stayed empty; probes: service-worker `navigator.clipboard.write` rejects `text/html` (`Type text/html not supported on write`), offscreen `navigator.clipboard.write` rejects (`Document is not focused`), offscreen `execCommand("copy")` with a `copy` event handler succeeds on a fresh offscreen document and on an already-open one; `npm run test:e2e` opens the real action popup for Test 2 and requires the success panel (`ok`, `Ctrl+V`, no `.bad`) with the page unfocused, and the Windows clipboard CF_HTML decodes to the full fixture payload (64,426 chars, 50 `nodeChanges`); see [Popup capture without page focus](#popup-capture-without-page-focus-v071) |
 | Kerning from `GPOS` (`kern` feature: PairPos formats 1 and 2, extension lookups) and the legacy `kern` table (format 0) | proven in Figma, measured (bundled Inter pairs match Chrome/HarfBuzz exactly; `AVATAR To` glyph x 0/49.727/99.453/147.852/192.695/247.891/321.875/367.266; Figma ink width 510 vs Chrome 511 px, unkerned 549; see `STATUS-PASTE.md`) |
 | Bundled Inter weights: Regular, Medium, SemiBold, Bold | proven |
 | Labels inside styled spans/buttons (badges, pills) | proven |
@@ -461,7 +462,10 @@ were redesigned and translated to English, the capture toast in
 `extension/content.js` became a Shadow DOM card, and the background/content
 error strings are English too (`no active tab`, `this page can't be accessed by
 the extension (chrome:// or the Web Store)`, `Clipboard was blocked: click the
-page once, then run the capture again`). All of it was driven in Chrome 159
+page once, then run the capture again`). In v0.7.1 the clipboard write moved to
+an offscreen document, so the last string is only the content script's
+last-resort fallback when the background path fails and the page is focused.
+All of it was driven in Chrome 159
 (Windows) with the unpacked extension loaded from `extension/` by
 `tools/popup-screenshots.mjs` (`npm run screenshots:popup`): the popup page is
 opened as a tab, the fixture capture runs through the real `Ctrl+Shift+E`
@@ -534,7 +538,74 @@ and dark card).
   `codetoframe-toast` -> `shadowRoot.querySelector(".card").textContent`
   (`Page copied to clipboard`, an element count, `page font`, `Ctrl+V`).
   `npm run test:e2e` passes on the fixture (viewport 1021 x 703,
-  `scrollDirection: VERTICAL`, 50 `nodeChanges`, popup state `ok`).
+  `scrollDirection: VERTICAL`, 50 `nodeChanges`, popup state `ok`). Since
+  v0.7.1 Test 2 opens the real action popup with `chrome.action.openPopup()`
+  and asserts the popup holds focus while the page does not, so the offscreen
+  clipboard write is exercised on every run; see
+  [Popup capture without page focus](#popup-capture-without-page-focus-v071).
+
+## Popup capture without page focus (v0.7.1)
+
+Capturing from the action popup used to fail with `Capture failed` /
+`Clipboard was blocked: click the page once, then run the capture again` unless
+the user clicked the page right after pressing the button. The popup window
+takes focus away from the page, and `navigator.clipboard.write` in the content
+script requires the calling document to be focused.
+
+- **Reproduced (Chrome 159.0.8154.113, real action popup).** With the fixture
+  tab open and focused, `chrome.action.openPopup()` from the service worker
+  opened the real action popup; while it was open the page reported
+  `{ hasFocus: false, visibilityState: "visible" }` and the popup
+  `{ hasFocus: true }`. Clicking `#capture` then returned the error panel
+  `Clipboard was blocked: click the page once, then run the capture again` and
+  the Windows clipboard stayed empty. The old e2e test never caught it because
+  it opened `popup.html` as a background tab while the page tab kept focus.
+- **Extension-context probes.** In the same Chrome: service-worker
+  `navigator.clipboard.write([ClipboardItem text/html])` rejects with
+  `NotAllowedError: Type text/html not supported on write` (even though
+  `navigator.clipboard` and `ClipboardItem` exist there);
+  `navigator.clipboard.write` inside an offscreen document rejects with
+  `NotAllowedError: ... Document is not focused`; `document.execCommand("copy")`
+  in an offscreen document with a `copy` listener calling
+  `event.clipboardData.setData("text/html" | "text/plain", ...)` returns `true`
+  and writes the CF_HTML payload with the page unfocused.
+- **Fix.** `extension/content.js` `copyHtml()` sends `{ type: "copy-html", html,
+  plainText }` to `extension/background.js`, which creates the offscreen
+  document (`extension/offscreen.html`, `reasons: ["CLIPBOARD"]`, new
+  `offscreen` permission; one document per extension, creation guarded by a
+  shared promise and the single-document rejection swallowed) and forwards the
+  payload; `extension/offscreen.js` writes it in the copy event. The content
+  script's local `navigator.clipboard.write` remains as a fallback when the
+  background path fails and the page is focused. The e2e reads the manifest as
+  `permissions: ["clipboardWrite","activeTab","scripting","contextMenus",
+  "offscreen"]` with no `host_permissions`, no `content_scripts` and no `tabs`.
+- **Payload shape.** `tools/extension-manifest-e2e.mjs` decodes the clipboard
+  after both the shortcut and the popup capture and checks the full fixture
+  feature set (viewport frame, web font glyphs, strokes, alpha, gradients,
+  shadows, images; 50 `nodeChanges`). The CF_HTML written by the popup run is
+  64,426 chars: `Version:0.9`, `StartHTML:0000000105`, `EndHTML:0000644426`,
+  `StartFragment:0000000141`, `EndFragment:0000644390`, UTF-8 BOM,
+  `<html><body><!--StartFragment--><meta charset="utf-8"><span
+  data-metadata="<!--(figmeta)...` — the raw-marker shape Figma itself writes
+  to the Windows clipboard (`spikes/clipboard-dump/out/*/HTML_Format.txt`) and
+  the one `tools/verify-cf-html.mjs` checks. The previous
+  `navigator.clipboard.write` path let Chrome re-serialise the fragment with
+  `&lt;!--(figma)` escapes, which Figma also accepts; the Rust decoder
+  (`crates/core` `extract_from_cf_html` / `unescape_html`) and the e2e
+  `decodePayload` read both.
+- **E2E.** `npm run test:e2e` passes: `popup focus : {"popup":{"hasFocus":true,
+  "vis":"visible"},"page":{"hasFocus":false,"vis":"visible"}}`, popup status
+  `Page copied to clipboard` · `38` elements · `5` text layers · `25` boxes ·
+  `Open Figma and press Ctrl+V.` (`data-state="ok"`, no `.bad`), clipboard
+  verified; the page was still unfocused after the capture returned. The probe
+  also clicked `#capture` twice in a row (fresh offscreen document, then the
+  already-open one) and ran the shortcut again afterwards — all three wrote the
+  payload.
+- **Not proven:** a fresh paste of the raw-marker CF_HTML into Figma was not
+  repeated in this release (the same byte shape is what Figma's own copy writes
+  and what the historical dumps decode); Chrome older than 109 has no
+  `chrome.offscreen` and falls back to the content-script write, which still
+  needs the page focused.
 
 ## Live capture on indofood.com (v0.7.0)
 
@@ -871,9 +942,16 @@ Two rules that came out of getting the measurement wrong first:
   becomes an image layer. Pseudos with `content: none/normal`, `display:
   none`, hidden visibility, `content-visibility: hidden` or zero opacity paint
   nothing and are skipped; `content: counter(...)` is not evaluated.
-- **Clipboard HTML.** Chrome rewrites the clipboard HTML it is given, so the
-  payload always arrives with escaped markers. Figma handles it; anything reading
-  the clipboard as a raw string would not.
+- **Clipboard HTML.** Since v0.7.1 the payload is written from an offscreen
+  document with `document.execCommand("copy")`, so Chrome wraps the fragment in
+  its CF_HTML header verbatim: the `<!--(figma)` markers arrive raw, the same
+  shape Figma's own copy writes. The earlier `navigator.clipboard.write` path
+  let Chrome re-serialise the fragment, so markers arrived HTML-escaped
+  (`&lt;!--(figma)`). Figma and the Rust decoder read both; anything reading the
+  clipboard as a raw string must accept both forms. Chrome before 109 has no
+  `chrome.offscreen`, so the content script falls back to
+  `navigator.clipboard.write`, which needs the page focused (capture from the
+  popup then asks to click the page once).
 - **Rendered DOM only.** The extension runs its DOM conversion in the page, so it
   can only capture what the page actually renders. Virtualized lists capture only
   what is on screen. Hidden subtrees (`display:none`, `visibility:hidden`,

@@ -168,13 +168,20 @@ The same crate builds as a native library for the CLI and as
   the message data, with glyph outlines, `derivedTextData`, paints and blobs, and
   the Figma layer metadata (`fontName`, `fontMetaData`, style overrides).
 
-### 3. Clipboard (`extension/content.js` + `extension/wasm.js`)
+### 3. Clipboard (`extension/content.js`, `extension/background.js`, `extension/offscreen.js` + `extension/wasm.js`)
 
 The engine writes an HTML clipboard payload in Figma's paste format: a
 `data-buffer` attribute holding the base64-encoded fig-kiwi message. The content
-script extracts the fragment between the Figma markers and writes it to the
-clipboard as `text/html` through `navigator.clipboard.write`, with a plain-text
-fallback.
+script extracts the fragment between the Figma markers and sends the HTML and
+the plain text to the background service worker (`copy-html`). The service
+worker writes them through an offscreen document (`extension/offscreen.html`,
+reason `CLIPBOARD`, the `offscreen` permission): a `copy` event handler calls
+`clipboardData.setData("text/html", ...)` and `setData("text/plain", ...)`, and
+`document.execCommand("copy")` runs it. The offscreen document has the
+extension's `clipboardWrite` permission and needs neither page focus nor a user
+gesture, so a capture started from the popup works while the popup window holds
+focus. If the background path fails, the content script falls back to
+`navigator.clipboard.write` on the page, which works when the page is focused.
 
 ### 4. Paste - Figma Desktop and Figma in the browser
 
@@ -192,10 +199,25 @@ no server in between.
 
 **Why the clipboard carries only a fragment.** Chrome always writes its own
 CF_HTML header and treats the `text/html` you give it as page content. Handing it
-a whole CF_HTML document gets that document wrapped inside another one, with the
-payload markers HTML-escaped. Sending only the fragment lets Chrome write the
-header, and Figma reads the `data-buffer` attribute after parsing, where the
-escapes are already resolved.
+a whole CF_HTML document gets that document wrapped inside another one. Sending
+only the fragment lets Chrome write the header, and Figma reads the
+`data-buffer` attribute after parsing. Chrome's `navigator.clipboard.write`
+re-serialises the fragment (the markers end up as `&lt;!--(figma)`); the
+offscreen `execCommand("copy")` path keeps the string verbatim, which is the
+same shape Figma itself puts on the Windows clipboard (raw `<!--(figma)` markers
+inside the attribute, `StartHTML` 105, `StartFragment` 141, UTF-8 BOM) and the
+Rust decoder accepts both.
+
+**Why the clipboard is written from an offscreen document.**
+`navigator.clipboard.write` in a content script needs the page document to be
+focused, and the action popup window takes that focus away — capturing from the
+popup failed with `Clipboard was blocked: click the page once, then run the
+capture again` until the user clicked the page. The service worker cannot do the
+write itself: its `navigator.clipboard.write` rejects `text/html` (`Type
+text/html not supported on write`), and in the offscreen document it rejects
+with `Document is not focused`. `document.execCommand("copy")` with a `copy`
+event handler is the extension-context path that writes `text/html` without
+focus.
 
 **Why zstd needs the one-shot compressor.** Figma writes *single-segment* zstd
 frames (frame header `0x60`). A streaming encoder cannot know the input length up
@@ -213,7 +235,7 @@ page face fits, the bundled Inter faces.
 ```
 crates/core          the engine: kiwi codec, scene builder, font outlines and layout
 crates/cli           `codeframe` command for inspection and round-trip testing
-extension/           Chrome extension (MV3): content script, DOM converter, WASM glue, popup
+extension/           Chrome extension (MV3): content script, DOM converter, WASM glue, popup, offscreen clipboard writer
 tools/               build, test and measurement harnesses (not shipped)
 fixtures/template/   node attribute templates frozen from a real Figma capture
 docs/                architecture, verification matrix, release notes, README images

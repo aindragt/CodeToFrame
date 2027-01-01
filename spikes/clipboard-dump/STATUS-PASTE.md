@@ -1318,3 +1318,73 @@ Tidak ada konten halaman yang disalin ke catatan ini - hanya angka.
   konten utama, footer) tidak dibandingkan dengan Chrome; paste di figma.com
   dicek visual, bukan copy-back clipboard; `<select>`, `<textarea>`, dan
   input checkbox/radio/range/color/file/button tidak ada di halaman live.
+
+## 2027-01-02 - Capture dari popup tanpa fokus halaman (v0.7.1)
+
+Tujuan: memperbaiki bug "Capture failed - Clipboard was blocked: click the page
+once, then run the capture again" saat capture lewat tombol popup; pengguna
+harus cepat-cepat klik halaman dulu supaya berhasil. Semua pengukuran memakai
+profil Chrome sementara (bukan profil asli pengguna) dan fixture lokal.
+
+- **Reproduksi (Chrome 159.0.8154.113):** halaman fixture difokuskan, lalu
+  `chrome.action.openPopup()` dari service worker membuka popup aksi asli.
+  Selama popup terbuka: halaman `{"hasFocus":false,"vis":"visible"}`, popup
+  `{"hasFocus":true,"vis":"visible"}`. Klik `#capture` menghasilkan status error
+  `Clipboard was blocked: click the page once, then run the capture again` dan
+  clipboard Windows tetap kosong. Tes e2e lama tidak menangkapnya karena
+  membuka `popup.html` sebagai tab latar sehingga tab halaman tetap fokus.
+- **Probe konteks ekstensi (Chrome yang sama):**
+  - Service worker: `navigator.clipboard`, `write`, `writeText`, `ClipboardItem`,
+    `Blob` semua ada, tetapi `navigator.clipboard.write` dengan `text/html`
+    ditolak: `NotAllowedError: Failed to execute 'write' on 'Clipboard': Type
+    text/html not supported on write.`
+  - Offscreen document: `navigator.clipboard.write` ditolak: `NotAllowedError:
+    Failed to execute 'write' on 'Clipboard': Document is not focused.`
+  - Offscreen document + `document.execCommand("copy")` dengan listener `copy`
+    yang memanggil `event.clipboardData.setData("text/html", ...)` dan
+    `setData("text/plain", ...)`: `{"ok":true}`, clipboard Windows berisi
+    `HTML Format`, `System.String`, `UnicodeText`, `Text`, `Chromium internal
+    source RFH token`, `Chromium internal source URL`, `Locale`, `OEMText`,
+    `HAS_BOM=True`, `HAS_FIGMA_MARKER=True`, 198 char.
+- **Fix (commit 274384d):** `extension/content.js` `copyHtml()` mengirim
+  `{type:"copy-html", html, plainText}` ke `extension/background.js`; background
+  membuat/memakai satu offscreen document (`extension/offscreen.html` +
+  `extension/offscreen.js`, `reasons:["CLIPBOARD"]`, izin baru `offscreen`,
+  pembuatan dijaga promise bersama dan penolakan "single offscreen document"
+  ditelan) lalu meneruskan payload; `offscreen.js` menulisnya di event `copy`.
+  `navigator.clipboard.write` lokal di content script tetap ada sebagai
+  cadangan saat jalur background gagal dan halaman fokus.
+- **Probe setelah fix (fixture 3 elemen):** popup asli yang fokus, halaman
+  `hasFocus:false`; status popup `{"text":"Page copied to clipboard3elements2text
+  layers1boxesOpen Figma and press Ctrl+V.","state":"ok","bad":false}`;
+  clipboard berisi payload Figma (49.093 char, marker `(figma)` ada, BOM ada).
+  Diulang dua kali: offscreen document baru dibuat lalu yang sudah terbuka -
+  keduanya sukses. Shortcut `Ctrl+Shift+E` sesudahnya juga sukses; konteks
+  ekstensi: `["BACKGROUND:","OFFSCREEN_DOCUMENT:offscreen.html"]`.
+- **Bentuk CF_HTML:** `execCommand("copy")` menulis fragmen verbatim:
+  `Version:0.9`, `StartHTML:0000000105`, `StartFragment:0000000141`,
+  `<html>\r\n<body>\r\n<!--StartFragment--><meta charset="utf-8"><span
+  data-metadata="<!--(figmeta)...` - marker mentah, sama persis dengan bentuk
+  yang ditulis Figma sendiri ke clipboard Windows
+  (`spikes/clipboard-dump/out/20261221-004941/HTML_Format.txt`: `StartHTML`
+  105, `StartFragment` 141, marker mentah) dan yang dicek
+  `tools/verify-cf-html.mjs`. Jalur lama `navigator.clipboard.write` meminta
+  Chrome mem-parse + serialisasi ulang fragmen sehingga marker ter-escape
+  (`&lt;!--(figma)`) dan dibungkus `<html><head>...</head><body>`. Keduanya
+  diterima decoder Rust (`extract_from_cf_html` / `unescape_html`) dan
+  `decodePayload` e2e.
+- **E2E (`npm run test:e2e`, lulus):** manifest
+  `permissions:["clipboardWrite","activeTab","scripting","contextMenus","offscreen"]`,
+  tanpa `host_permissions`/`content_scripts`/`tabs`. Test 2 sekarang memakai
+  popup aksi asli: `popup focus : {"popup":{"hasFocus":true,"vis":"visible"},
+  "page":{"hasFocus":false,"vis":"visible"}}`; `popup status : {"text":"Page
+  copied to clipboard38elements5text layers25boxesOpen Figma and press Ctrl+V.",
+  "state":"ok","bad":false}`; halaman tetap tidak fokus sesudah capture;
+  clipboard 64.426 char ter-decode penuh (50 `nodeChanges`, viewport frame
+  1021x703 scroll VERTICAL, 5 text nodes, 5 stroke nodes, 2 alpha fill, 10
+  gradient, 7 efek, 6 gambar + 81 image blob).
+- **Belum dibuktikan:** paste ulang CF_HTML marker-mentah ke Figma tidak
+  diulang di rilis ini (bentuk byte-nya sama dengan yang ditulis Figma sendiri
+  saat copy dan yang dipakai dump lama); Chrome < 109 tidak punya
+  `chrome.offscreen` dan jatuh ke jalur cadangan content script yang masih butuh
+  halaman fokus.
