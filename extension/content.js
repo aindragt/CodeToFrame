@@ -40,10 +40,22 @@
   /**
    * Tulis HTML ke clipboard sebagai text/html.
    *
-   * navigator.clipboard.write butuh dokumen yang sedang fokus. Kalau gagal karena
-   * itu, laporkan pesan yang bisa ditindaklanjuti, bukan error mentah.
+   * Halaman tidak selalu sedang fokus — popup aksi merebut fokusnya — dan
+   * navigator.clipboard.write di content script menolak saat itu. Jadi
+   * background yang menulis lewat offscreen document (izin clipboardWrite
+   * ekstensi, tanpa butuh fokus halaman). Kalau jalur itu gagal, tulis
+   * langsung dari halaman sebagai cadangan; itu berhasil saat halaman fokus.
    */
   async function copyHtml(html, plainText) {
+    let backgroundError = null;
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "copy-html", html, plainText });
+      if (res?.ok) return;
+      backgroundError = res?.error ?? "no reply from the clipboard writer";
+    } catch (e) {
+      backgroundError = String(e?.message ?? e);
+    }
+
     const item = new ClipboardItem({
       "text/html": new Blob([html], { type: "text/html" }),
       "text/plain": new Blob([plainText], { type: "text/plain" }),
@@ -53,6 +65,7 @@
       await navigator.clipboard.write([item]);
     } catch (e) {
       if (e && e.name === "NotAllowedError") {
+        console.warn("[CodeToFrame] extension clipboard writer failed:", backgroundError);
         throw new Error(
           "Clipboard was blocked: click the page once, then run the capture again"
         );

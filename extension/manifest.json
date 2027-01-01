@@ -3,7 +3,7 @@
   "name": "CodeToFrame",
   "version": "0.7.0",
   "description": "Copy a real webpage and paste it straight onto a Figma canvas. No plugin, no account, no server.",
-  "permissions": ["clipboardWrite", "activeTab", "scripting", "contextMenus"],
+  "permissions": ["clipboardWrite", "activeTab", "scripting", "contextMenus", "offscreen"],
   "background": {
     "service_worker": "background.js",
     "type": "module"

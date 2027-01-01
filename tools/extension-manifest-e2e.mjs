@@ -4,7 +4,9 @@
 // - triggers capture with a real OS-level Ctrl+Shift+E key press (chrome.commands
 //   -> activeTab grant -> chrome.scripting injection -> content script -> WASM
 //   -> Windows clipboard)
-// - also tests the real popup.html button click path
+// - also tests the real action popup (chrome.action.openPopup()) button click:
+//   the popup window takes focus away from the page, so the clipboard write
+//   must not depend on the page document being focused
 // - decodes the Windows clipboard payload and checks borders, alpha/opacity and
 //   inline text. Never touches a user's Chrome profile or Figma.
 //
@@ -945,18 +947,44 @@ async function main() {
   const clip1 = readClipboardHtml();
   assertPayloadFeatures("shortcut", decodePayload(clip1), borderComputed, viewport);
 
-  // Test 2: real popup.html button click path on a background tab (activeTab grant
-  // for this tab is still active from the shortcut invocation above).
-  const popupCreated = await browser.send("Target.createTarget", {
-    url: `chrome-extension://${extId}/popup.html`,
-    background: true,
-  });
+  // Test 2: real action popup (chrome.action.openPopup()). The popup window
+  // takes focus away from the page, so the page document is NOT focused while
+  // the capture runs — this is the path that used to fail with "Clipboard was
+  // blocked" until the user clicked the page. The payload must now be written
+  // by the extension's offscreen document, not by the content script.
+  await sleep(600); // let the shortcut toast auto-dismiss
+  await browser.send("Target.activateTarget", { targetId: pageTarget.id });
+  await sleep(300);
+  const popupOpened = await sw.eval(
+    `chrome.action.openPopup().then(() => "opened").catch((e) => "err: " + e.message)`
+  );
+  if (popupOpened !== "opened") {
+    throw new Error("chrome.action.openPopup failed: " + popupOpened);
+  }
   const popupTarget = await waitFor(async () => {
     const l = await listTargets();
-    return l.find((t) => t.id === popupCreated.targetId && t.type === "page");
-  }, "popup target");
+    return l.find((t) => t.url.includes(extId) && t.url.includes("popup.html"));
+  }, "action popup target");
   const popCdp = new Cdp(popupTarget.webSocketDebuggerUrl);
   await popCdp.send("Runtime.enable");
+  await popCdp.eval(
+    `new Promise((r) => { if (document.readyState === "complete") r(); else addEventListener("load", r); })`
+  );
+  await sleep(400);
+  const popupFocus = JSON.parse(
+    await popCdp.eval(`JSON.stringify({ hasFocus: document.hasFocus(), vis: document.visibilityState })`)
+  );
+  const pageFocus = JSON.parse(
+    await pageCdp.eval(`JSON.stringify({ hasFocus: document.hasFocus(), vis: document.visibilityState })`)
+  );
+  console.log("popup focus    :", JSON.stringify({ popup: popupFocus, page: pageFocus }));
+  if (!popupFocus.hasFocus || pageFocus.hasFocus) {
+    throw new Error(
+      "action popup did not take focus from the page: " + JSON.stringify({ popupFocus, pageFocus })
+    );
+  }
+
+  clearClipboard();
   // popup.js is loaded as type="module"; retry click until the module's click
   // listener has attached (clicks on a disabled button are ignored by Chrome).
   for (let i = 0; i < 30; i++) {
@@ -981,9 +1009,14 @@ async function main() {
   if (statusText.bad || !statusText.text.includes("Ctrl+V")) {
     throw new Error("popup capture failed: " + statusText.text);
   }
+  const pageStillUnfocused = await pageCdp.eval(`document.hasFocus()`);
+  if (pageStillUnfocused) {
+    throw new Error("page regained focus during the popup capture; the regression path was not exercised");
+  }
 
   const clip2 = readClipboardHtml();
   assertPayloadFeatures("popup", decodePayload(clip2), borderComputed, viewport);
+  await browser.send("Target.closeTarget", { targetId: popupTarget.id }).catch(() => {});
 
   if (SAVE_CLIP) {
     fs.mkdirSync(path.dirname(SAVE_CLIP), { recursive: true });
@@ -991,7 +1024,7 @@ async function main() {
     console.log("saved clipboard payload for Figma paste test:", SAVE_CLIP);
   }
 
-  console.log("\nPASS: unpacked extension -> no auto-injection -> Ctrl+Shift+E + popup click -> Windows clipboard verified");
+  console.log("\nPASS: unpacked extension -> no auto-injection -> Ctrl+Shift+E + action popup click (page unfocused) -> Windows clipboard verified");
   sw.close();
   pageCdp.close();
   popCdp.close();

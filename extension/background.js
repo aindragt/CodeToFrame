@@ -59,7 +59,64 @@ function isRestricted(url) {
   );
 }
 
+// ---------- Clipboard ----------
+//
+// Payload ditulis dari offscreen document, bukan dari content script:
+// navigator.clipboard.write di content script butuh dokumen halaman sedang
+// fokus, dan popup aksi merebut fokus itu (capture dari popup gagal dengan
+// "Clipboard was blocked" sampai pengguna mengklik halamannya). Offscreen
+// document memakai izin clipboardWrite ekstensi dan menulis lewat
+// document.execCommand("copy"), yang tidak butuh fokus maupun gesture.
+
+const OFFSCREEN_URL = "offscreen.html";
+let creatingOffscreen = null;
+
+async function ensureOffscreen() {
+  if (!creatingOffscreen) {
+    creatingOffscreen = chrome.offscreen
+      .createDocument({
+        url: OFFSCREEN_URL,
+        reasons: ["CLIPBOARD"],
+        justification: "Write the Figma clipboard payload while the page is not focused.",
+      })
+      .catch((e) => {
+        // Satu ekstensi hanya boleh punya satu offscreen document; kalau sudah
+        // terbuka, createDocument menolak dan dokumen lama yang dipakai.
+        if (!/single offscreen document/i.test(String(e?.message ?? e))) throw e;
+      })
+      .finally(() => {
+        creatingOffscreen = null;
+      });
+  }
+  await creatingOffscreen;
+}
+
+async function writeClipboard(html, plainText) {
+  await ensureOffscreen();
+  const res = await chrome.runtime.sendMessage({
+    target: "offscreen",
+    type: "copy-html",
+    html,
+    plainText,
+  });
+  if (!res?.ok) {
+    throw new Error(res?.error ?? "the offscreen clipboard writer did not reply");
+  }
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.target === "offscreen") return; // dijawab oleh offscreen.js
+  if (message?.type === "copy-html") {
+    (async () => {
+      try {
+        await writeClipboard(message.html, message.plainText);
+        sendResponse({ ok: true });
+      } catch (e) {
+        sendResponse({ ok: false, error: String(e?.message ?? e) });
+      }
+    })();
+    return true;
+  }
   if (message?.type !== "capture-request") return;
   (async () => {
     try {
