@@ -49,6 +49,7 @@ in Figma in the browser (`figma.com`); see
 | Repeating gradients (`repeating-linear/radial/conic-gradient`) | proven in Figma, measured (linear stripes, radial rings incl. corners past the ending shape, 12 conic sectors; see `STATUS-PASTE.md`) |
 | Colour hints inside gradients (`red, 25%, blue`, multiple hints, hints outside 0..100%) | proven in Figma, measured (linear/radial/conic: 58/58 samples within 3/255 of the CSS model; stored stops identical; see `STATUS-PASTE.md`) |
 | `in <colour-space>` gradient interpolation (16 spaces: `srgb`, `srgb-linear`, `display-p3`, `a98-rgb`, `prophoto-rgb`, `rec2020`, `lab`, `lch`, `oklab`, `oklch`, `xyz`/`xyz-d65`, `xyz-d50`, `hsl`, `hwb`; hue methods `shorter`/`longer`/`increasing`/`decreasing`; with alpha and hints) | proven in Figma, measured (8 probes: 172/174 samples within 8/255, worst 7.2/255 on the steepest OKLCH sweep; stored stop lists identical to the scene JSON; see `STATUS-PASTE.md`) |
+| Live-site fidelity fixes (v0.7.0): background sprites and single-axis repeat strips as cropped child rects, `<input type="image">` bitmap, text-input value / placeholder, password masking, CSS `letter-spacing` and underline / line-through on `TEXT` nodes | proven in Chrome 159, measured (unit fixtures `#sprite`, `#strip`, `#searchinp`, `#pwinp`, `#goimg`, `#lsdeco` in `tools/dom-convert-test.mjs`, including pixel samples of the cropped PNGs; wasm test `json_text_letter_spacing_and_decoration_reach_the_node`; live `https://www.indofood.com/` captured in the real extension and pasted into `figma.com` as a 1524 x 756 `body` frame — icons, logo, search placeholder + button, single nav strip, slider dots and division strip match the live page; see [Live capture on indofood.com](#live-capture-on-indofoodcom-v070)) |
 
 ## Figma in the browser (figma.com)
 
@@ -535,6 +536,55 @@ and dark card).
   `npm run test:e2e` passes on the fixture (viewport 1021 x 703,
   `scrollDirection: VERTICAL`, 50 `nodeChanges`, popup state `ok`).
 
+## Live capture on indofood.com (v0.7.0)
+
+The converter fixes in v0.7.0 came out of a live capture of
+`https://www.indofood.com/`: without them the language icons, the navigation
+strip and the search field did not match the live page (the whole icon sheet
+was stretched into each icon box, the nav strip repeated, the search
+placeholder and search button were missing) and plain text inherited the
+template's `-1.8` tracking.
+
+- **Real Chrome, figma.com.** Captured on 2027-01-01 in Chrome 159 with the
+  unpacked extension loaded from `extension/`: window 1936 x 1048 physical at
+  DPR 1.25, CSS viewport 1524 x 756. The page was clicked once and
+  `Ctrl+Shift+E` pressed; the toast read `Page copied to clipboard` ·
+  `252 elements · 4 page fonts`. The clipboard payload was pasted with `Ctrl+V`
+  into a design file on `figma.com` (the user's own signed-in Starter account,
+  authorized for this check) as frame `body`, W 1524 H 756, at x -593 y -315;
+  the Layers panel shows `body` with `div#vecfig` inside. Checked against the
+  live page: the home / ENG / IND language icons, the Indofood logo, the search
+  box placeholder (`SEARCH THIS SITE`) and its blue search button, the menu
+  row, a single blue nav strip under it, the slider photo with 5 dots and the
+  division strip at the bottom of the viewport.
+- **Headless harness at the same viewport** (`live-capture.mjs`, 1524 x 756,
+  after the fixes): scene root `body` 1524 x 756, clip on, scroll vertical;
+  344 layers (212 `FRAME` including the root, 51 `RECTANGLE`, 81 `TEXT`),
+  47 images, 4 fonts. Local preview crops (`preview.mjs`) of the slider dots
+  and the division strip are byte-identical (SHA-256) to Chrome's screenshot
+  at the same viewport; the header crop hashes differ.
+- **Unit fixtures** (`tools/dom-convert-test.mjs`): `#sprite` (20 x 10 red|blue
+  sheet, 10 x 10 box at `-10px 0`) becomes a 10 x 10 child rect with a new
+  cropped hash, mode `FILL`, sampled pixel blue; `#strip` (1 x 4 strip,
+  `repeat-x`, `50% 100%` in a 60 x 20 box) becomes a 60 x 4 rect at y 16,
+  mode `TILE`; `#goimg` (`<input type="image" src="/sprite.png">`) carries the
+  20 x 10 sheet as `STRETCH`; `#searchinp` paints `Search this site` at
+  12, 10 in 10 px type; `#pwinp` paints seven bullets and the plain value is
+  absent from the scene; `#lsdeco` forwards `letterSpacing: 1.5` and
+  `underline: true`. Image stats: 10 images, 1 skipped, 4 hashes in the bank
+  (pixel, sprite, strip, sprite crop).
+- **Engine** (`crates/core/src/wasm.rs` test
+  `json_text_letter_spacing_and_decoration_reach_the_node`): a plain text node
+  gets `letterSpacing.value` 0 (not the template's -1.8) and no
+  `textDecoration`; a node with `letterSpacing: 2` and `underline: true` gets
+  `letterSpacing.value` 2.0, `textDecoration` 1, and its second glyph moves
+  2 px right.
+- **Not proven:** below-the-fold content of the live page (Press Releases,
+  main content, footer) was not compared against Chrome; the paste into
+  `figma.com` was checked visually, not by clipboard copy-back; `<select>`,
+  `<textarea>` and `checkbox` / `radio` / `range` / `color` / `file` /
+  `button` inputs were not part of the live page check.
+
 ## Measured, not guessed
 
 Two rules that came out of getting the measurement wrong first:
@@ -682,6 +732,41 @@ Two rules that came out of getting the measurement wrong first:
   method is skipped because Chrome re-applies the hue method to the generated
   stops and paints rainbow artefacts. Other layer types (`image-set()`,
   `element()`) are skipped rather than approximated.
+- **Background sprites and repeat strips (v0.7.0).** `background-position`,
+  `background-size` and `background-repeat` are resolved per `url()` layer.
+  Layers Figma can express as an element fill stay fills (`cover` / `contain`
+  without repeat → `FILL` / `FIT`, natural-size tiling from the origin →
+  `TILE`, a full-box stretch → `STRETCH`). A positioned sprite or a tile
+  larger than the box becomes a child rect cut from the source bitmap at the
+  CSS offset; a `repeat-x` / `repeat-y` layer whose tile is not the natural
+  image size becomes a child rect along the repeated axis painted as `TILE`
+  (the phase of the first tile when the tile is larger than the box). Crops
+  are cut on a canvas once per unique (url, crop), hashed and added to the
+  scene `images` bank. Limits: crop coordinates are rounded to whole source
+  pixels; repeating layers with a non-natural tile size always use plain
+  `TILE` (no phase); 4-value `background-position` edge offsets
+  (`right 10px bottom 20px`) fall back to the 0 % position; a crop that was
+  not prepared (direct `sceneFromElement` call) falls back to the box-filling
+  approximation. Unit fixtures `#sprite` and `#strip`.
+- **Form controls (v0.7.0).** `<input type="image">` paints its `src` bitmap
+  like an `<img>`. `text`, `search`, `email`, `url`, `tel`, `password` and
+  `number` inputs paint their value, or the placeholder when empty, as a
+  single-line `TEXT` child at the padding box, vertically centred in the
+  content box, in the computed font and colour (`::placeholder` colour and
+  opacity when available). `password` values are painted as one U+2022 bullet
+  per character and never enter the payload. `INPUT`, `TEXTAREA` and `SELECT`
+  are treated as replaced boxes (not folded into parent text). Not painted:
+  `<select>`, `<textarea>` values, and `checkbox` / `radio` / `range` /
+  `color` / `file` / `button` appearances; the input text is a single-line
+  approximation (no caret, selection or `text-overflow: ellipsis`). Unit
+  fixtures `#searchinp`, `#pwinp`, `#goimg`.
+- **Text tracking and decoration (v0.7.0).** Non-zero CSS `letter-spacing` is
+  added to every glyph advance in `layout()` (so widths and wrapping include
+  it) and written as Figma `letterSpacing` in pixels on every text node (0 for
+  plain text — the template's -1.8 no longer leaks through).
+  `text-decoration-line` `underline` / `line-through` become `textDecoration`
+  1 / 2; both on one node falls back to underline, and decoration colour,
+  style and thickness are not carried. `word-spacing` is not forwarded.
 - **Kerning.** Reads the `GPOS` `kern` feature's pair positioning (lookup type 2,
   formats 1 and 2, directly or through type 9 extension lookups): within a
   lookup the first matching subtable wins, separate lookups add up, and only
@@ -798,7 +883,7 @@ Two rules that came out of getting the measurement wrong first:
   is not clipped is still captured (elements are capped at 2000 per scene).
 - **Scene caps.** Scenes are capped at 2000 elements and 48 levels deep, so a
   huge page is truncated rather than dropped; the 2000th element sets
-  `stats.truncated` and the popup shows the amber `Hasil terpotong.` warning.
+  `stats.truncated` and the popup shows the amber `Capture truncated.` warning.
   The live GitHub capture sits at 767 converted elements and depth 35, under
   both caps. Unit cases: 2150 tiles truncate at exactly 2000 elements, a
   40-level deep box converts without truncation.

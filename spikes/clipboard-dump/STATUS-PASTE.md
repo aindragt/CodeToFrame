@@ -1276,3 +1276,45 @@ ke catatan ini - hanya angka.
   assertion payload), fixed di dalam ancestor ber-transform / filter /
   contain / `will-change` (tidak di-hoist), dan Figma Web dengan payload yang
   scroll.
+
+## 2027-01-01 - Capture live indofood.com (v0.7.0): Chrome asli + paste ke figma.com
+
+Tujuan: menutup selisih fidelity yang terlihat saat capture live
+`https://www.indofood.com/` di Chrome asli pengguna (Profile 2, sudah login
+figma.com, akun Starter; diizinkan pengguna untuk pemeriksaan ini). Halaman
+di-capture dengan ekstensi unpacked dari `extension/` lalu ditempel ke file
+`Untitled` di `figma.com` milik pengguna; tidak ada akun lain yang disentuh.
+Tidak ada konten halaman yang disalin ke catatan ini - hanya angka.
+
+- **Chrome asli:** Chrome 159, jendela 1936 x 1048 physical di DPR 1.25 ->
+  viewport CSS 1524 x 756. Klik halaman sekali lalu `Ctrl+Shift+E`; toast
+  `Page copied to clipboard` - `252 elements - 4 page fonts`.
+- **Paste ke figma.com:** frame `body` 1524 x 756 di x -593 y -315; panel
+  Layers menampilkan `body` dan anak `div#vecfig`. Dicocokkan dengan halaman
+  asli: ikon bahasa home/ENG/IND, logo Indofood, placeholder kotak cari
+  (`SEARCH THIS SITE`) + tombol cari biru, baris menu, satu strip nav biru,
+  foto slider dengan 5 dot, dan strip division di dasar viewport.
+- **Pemicu fix:** capture live halaman ini menunjukkan sprite ikon bahasa,
+  strip nav, kotak cari (placeholder + tombol) dan tracking teks belum cocok
+  dengan halaman asli.
+- **Fix (commit 62d7bbe, 3bf6438):** sprite `background-position` dan strip
+  `repeat-x`/`repeat-y` jadi child rect hasil crop bitmap (`planUrlLayer`,
+  `prepareBackgroundCrops`); `<input type=image>` dan input teks paint
+  bitmap / value / placeholder (`inputTextNode`), password di-mask jadi bullet
+  U+2022; `letter-spacing` + underline/line-through diteruskan ke TEXT node;
+  `emit_text` selalu menulis `letterSpacing`; `wasm.rs` menerima
+  `letterSpacing`/`underline`/`strike`.
+- **Harness headless di viewport yang sama (1524 x 756, setelah fix):** root
+  `body` 1524 x 756, clip, scroll vertical; 344 layer (212 FRAME termasuk
+  root, 51 RECTANGLE, 81 TEXT), 47 gambar, 4 font. Crop preview lokal
+  (`preview.mjs`) untuk dot slider dan strip division byte-identik (SHA-256)
+  dengan screenshot Chrome; crop header berbeda hash.
+- **Tes:** 43 wasm-feature test lulus (termasuk
+  `json_text_letter_spacing_and_decoration_reach_the_node`);
+  `tools/dom-convert-test.mjs` dengan fixture `#sprite`, `#strip`,
+  `#searchinp`, `#pwinp`, `#goimg`, `#lsdeco` (10 gambar, 1 dilewati, 4 hash di
+  bank).
+- **Belum dibuktikan:** konten di bawah lipatan viewport (Press Releases,
+  konten utama, footer) tidak dibandingkan dengan Chrome; paste di figma.com
+  dicek visual, bukan copy-back clipboard; `<select>`, `<textarea>`, dan
+  input checkbox/radio/range/color/file/button tidak ada di halaman live.

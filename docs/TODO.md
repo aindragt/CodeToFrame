@@ -5,7 +5,36 @@ which release) when it ships.
 
 ## Done
 
-- **English popup and toast redesign - shipped in v0.7.0 (unreleased).**
+- **Live-site fidelity fixes - shipped in v0.7.0.** Found on a live capture of
+  `https://www.indofood.com/` (Chrome 159, viewport 1524 x 756, pasted into
+  `figma.com` as a 1524 x 756 `body` frame; details in
+  [VERIFICATION.md](VERIFICATION.md#live-capture-on-indofoodcom-v070)).
+  `extension/dom-to-scene.js` now parses `background-position` /
+  `background-size` / `background-repeat` per `url()` layer (`parsePositionAxis`,
+  `parsePositionLayer`, `parseRepeatAxes`, `resolveTileSize`) and `planUrlLayer`
+  turns positioned sprites and single-axis repeat strips (icon sheets, nav
+  strips, slider dots, division bands) into child rects cut from the source
+  bitmap (`prepareBackgroundCrops` cuts once per unique crop on a canvas, hashes
+  the PNG into the image bank; `resolveBackground` / `backgroundChildren` place
+  it); box-filling layers stay the element's own image fill. Form controls:
+  `<input type="image">` paints its `src` bitmap, text-like inputs paint their
+  value or placeholder as a child `TEXT` node (`inputTextNode`, `::placeholder`
+  colour/opacity), passwords paint one U+2022 bullet per character and never
+  ship the value, and `isInlineTextLike` returns false for `INPUT` /
+  `TEXTAREA` / `SELECT`. Text: `textExtraFields` forwards `letter-spacing`
+  and `text-decoration-line` underline / line-through;
+  `crates/core/src/scene/text.rs` adds `TextSpec.letter_spacing` to every glyph
+  advance and `emit_text` always writes `letterSpacing` (the template's -1.8 no
+  longer leaks into plain text) plus `textDecoration` 1 / 2 when set;
+  `crates/core/src/wasm.rs` parses `letterSpacing`, `underline`, `strike`
+  (test `json_text_letter_spacing_and_decoration_reach_the_node`; 43
+  wasm-feature tests pass). `tools/dom-convert-test.mjs` adds a PNG encoder and
+  fixtures `#sprite`, `#strip`, `#searchinp`, `#pwinp`, `#goimg`, `#lsdeco`
+  (10 images, 1 skipped, 4 hashes in the bank). Verified live: correct
+  home/ENG/IND icons, logo, search placeholder + button, single blue nav strip,
+  slider photo + 5 dots, division strip; headless preview crops of the dots and
+  division strip byte-identical to Chrome's screenshot.
+- **English popup and toast redesign - shipped in v0.7.0.**
   `extension/popup.html`, `extension/popup.css` and `extension/popup.js` were
   redesigned and translated to English: paper / pine-ink ground under a deep
   ink masthead (app icon, name, tagline, manifest version), a brand-green
@@ -34,7 +63,7 @@ which release) when it ships.
   tokens), measurements in
   [VERIFICATION.md](VERIFICATION.md#popup-ui). Version bumped to 0.7.0 in
   `extension/manifest.json`, `package.json` / `package-lock.json`, `Cargo.toml`
-  / `Cargo.lock`; tag and release are still pending.
+  / `Cargo.lock`; released as v0.7.0.
 - **Viewport frame with prototype scrolling, fixed children and sticky -
   shipped in v0.6.0, proven in Figma Desktop.** A whole-page capture is now
   framed at the browser viewport (`documentElement.clientWidth x clientHeight`)
@@ -147,6 +176,24 @@ which release) when it ships.
 
 ## Open follow-ups
 
+- **Form controls beyond text inputs (v0.7.0).** `<select>`, `<textarea>`
+  values and `checkbox` / `radio` / `range` / `color` / `file` / `button`
+  appearances are not painted (they stay plain boxes with their background and
+  border). Input text is a single-line approximation: no caret, selection,
+  `text-overflow: ellipsis` or placeholder `text-transform`.
+- **Text decoration and spacing limits (v0.7.0).** `underline` and
+  `line-through` on the same node falls back to underline only; decoration
+  colour, style (wavy, double) and thickness are not carried; `word-spacing`
+  is not forwarded.
+- **Background sprite crop limits (v0.7.0).** Crop coordinates are rounded to
+  whole source pixels; a repeating layer whose tile size differs from the
+  natural image size still becomes a plain `TILE` fill without phase; a
+  4-value `background-position` with edge offsets (`right 10px bottom 20px`) is
+  not resolved; a crop that was not prepared (direct `sceneFromElement` call)
+  falls back to the box-filling approximation.
+- **Below-the-fold audit on indofood.com (v0.7.0).** The live check covered the
+  1524 x 756 viewport (header, menu, nav strip, slider, division strip); Press
+  Releases, the main content and the footer were not compared against Chrome.
 - **Figma Web spot-check with a VECTOR payload.** The live GitHub vector
   capture was pasted and copied back in Figma Desktop only; the browser paste
   path was last spot-checked in v0.3.1 (without vector nodes). A check needs
